@@ -368,24 +368,29 @@ CREATE TABLE budgets (
   created_at   BIGINT NOT NULL,
   UNIQUE (scope, scope_id, period)
 );
+-- "usage_key" is the budget ID or, for budgets that limit every single session,
+-- the budget ID and the session ID.
 CREATE TABLE budget_usage (
   budget_id    TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+  usage_key    TEXT NOT NULL,
   period_start BIGINT NOT NULL,
   used_usd     DOUBLE PRECISION NOT NULL,
   used_tokens  BIGINT NOT NULL,
   held_usd     DOUBLE PRECISION NOT NULL,
   held_tokens  BIGINT NOT NULL,
-  PRIMARY KEY (budget_id, period_start)
+  PRIMARY KEY (usage_key, period_start)
 );
 CREATE TABLE budget_holds (
   id           TEXT NOT NULL,
   budget_id    TEXT NOT NULL REFERENCES budgets(id) ON DELETE CASCADE,
+  usage_key    TEXT NOT NULL,
   period_start BIGINT NOT NULL,
   usd          DOUBLE PRECISION NOT NULL,
   tokens       BIGINT NOT NULL,
   expires_at   BIGINT NOT NULL,
-  PRIMARY KEY (id, budget_id)
+  PRIMARY KEY (id, usage_key)
 );
+CREATE INDEX budget_holds_expiry ON budget_holds (expires_at);
 
 -- Tamper-evident audit log: canonical records, the stored hashes of the Merkle
 -- tree over them, and signed checkpoints.

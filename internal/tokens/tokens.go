@@ -82,6 +82,14 @@ func (c Counts) Add(d Counts) Counts {
 	return c
 }
 
+// Sub returns the difference of two counts.
+func (c Counts) Sub(d Counts) Counts {
+	for i := range c {
+		c[i] -= d[i]
+	}
+	return c
+}
+
 func (c Counts) total() float64 {
 	sum := 0.0
 	for _, n := range c {
@@ -128,7 +136,7 @@ func (e *Estimator) Estimate(modelID string, c Counts, messages int) int64 {
 	for i, n := range c {
 		sum += w[i] * n
 	}
-	return int64(max(sum, 1))
+	return int64(max(sum, 0))
 }
 
 // Learn compares a request with the prompt tokens the backend counted.
