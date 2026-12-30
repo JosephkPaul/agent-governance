@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -245,6 +246,11 @@ func TestCommandsWithPlatform(t *testing.T) {
 	contains(t, lines[len(lines)-1], `"kind":"user.login"`)
 	contains(t, strings.Join(lines, "\n"), `"kind":"policy.activate"`, `"kind":"agent.discover"`)
 
+	if runtime.GOOS == "windows" { // where a process cannot be asked to end
+		_ = serve.Process.Kill()
+		_ = serve.Wait()
+		return
+	}
 	if err := serve.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}

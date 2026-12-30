@@ -1,6 +1,6 @@
 module github.com/JosephkPaul/agent-governance
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/cedar-policy/cedar-go v1.9.5
