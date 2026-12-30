@@ -224,8 +224,9 @@ CREATE TABLE mcp_tools (
   UNIQUE (server_id, name)
 );
 
--- One row per task an agent works on, with the state needed to continue it on
--- another model.
+-- One row per task an agent works on. "state" says how its history is presented
+-- to the model; "capsule" is the encrypted task state for a hand-over to
+-- another agent. Neither holds readable conversation content.
 CREATE TABLE sessions (
   id            TEXT PRIMARY KEY,
   agent_id      TEXT NOT NULL,
@@ -235,6 +236,7 @@ CREATE TABLE sessions (
   model_id      TEXT NOT NULL,
   deployment_id TEXT NOT NULL,
   state         TEXT NOT NULL,
+  capsule       TEXT NOT NULL,
   steps         BIGINT NOT NULL,
   errors        BIGINT NOT NULL,
   switches      BIGINT NOT NULL,

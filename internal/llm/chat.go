@@ -141,6 +141,15 @@ func (c *Content) MapText(fn func(string) string) {
 	c.parts = parts
 }
 
+// Prepend puts text in front of the content.
+func (c *Content) Prepend(text string) {
+	if c.kind == contentParts {
+		c.parts = append([]Part{{Type: "text", Text: text}}, c.parts...)
+		return
+	}
+	*c = TextContent(text + c.text)
+}
+
 // Media returns the types of the parts that are not text.
 func (c *Content) Media() []string {
 	var kinds []string
