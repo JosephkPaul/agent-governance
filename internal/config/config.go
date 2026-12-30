@@ -1,0 +1,247 @@
+// Package config loads and validates the configuration file.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Config is the complete configuration. Every field has a safe default, so an
+// empty file is valid.
+type Config struct {
+	Gateway   Gateway   `yaml:"gateway"`
+	Admin     Admin     `yaml:"admin"`
+	Database  string    `yaml:"database"`
+	KeyFile   string    `yaml:"key_file"`
+	Catalog   Catalog   `yaml:"catalog"`
+	Routing   Routing   `yaml:"routing"`
+	Tokens    Tokens    `yaml:"tokens"`
+	Limits    Limits    `yaml:"limits"`
+	Guard     Guard     `yaml:"guard"`
+	Lifecycle Lifecycle `yaml:"lifecycle"`
+	Retain    Retention `yaml:"retention"`
+	Backends  []Backend `yaml:"backends"`
+	Servers   []Server  `yaml:"mcp_servers"`
+	LogLevel  string    `yaml:"log_level"`
+}
+
+// Gateway configures the listener that agents talk to.
+type Gateway struct {
+	Listen    string   `yaml:"listen"`
+	PublicURL string   `yaml:"public_url"`
+	Origins   []string `yaml:"allowed_origins"`
+	MaxBodyMB int64    `yaml:"max_body_mb"`
+	// OTLPExport forwards the platform's own spans to another collector.
+	OTLPExport string `yaml:"otlp_export"`
+}
+
+// Admin configures the listener for the dashboard and the admin API.
+type Admin struct {
+	Listen    string `yaml:"listen"`
+	PublicURL string `yaml:"public_url"`
+}
+
+// Catalog controls where model metadata comes from.
+type Catalog struct {
+	URL      string        `yaml:"url"`
+	Interval time.Duration `yaml:"interval"`
+}
+
+// Routing holds the weights of the model router.
+type Routing struct {
+	Explore       float64       `yaml:"explore"`
+	CostWeight    float64       `yaml:"cost_weight"`
+	LatencyWeight float64       `yaml:"latency_weight"`
+	TrialShare    float64       `yaml:"trial_share"`
+	CacheLifetime time.Duration `yaml:"cache_lifetime"`
+	// QualityFloor is the lowest expected success rate that "auto:cost" accepts.
+	QualityFloor float64 `yaml:"quality_floor"`
+}
+
+// Tokens switches the request optimisations.
+type Tokens struct {
+	CompactJSON    bool `yaml:"compact_json"`
+	CollapseLogs   bool `yaml:"collapse_logs"`
+	MaxToolResult  int  `yaml:"max_tool_result_tokens"`
+	CompactAt      int  `yaml:"compact_at_percent"`
+	KeepRecent     int  `yaml:"keep_recent_steps"`
+	CacheResponses bool `yaml:"cache_identical_requests"`
+}
+
+// Limits protects against runaway agents.
+type Limits struct {
+	RequestsPerMinute int `yaml:"requests_per_minute"`
+	StepsPerSession   int `yaml:"steps_per_session"`
+	RepeatedCalls     int `yaml:"repeated_calls"`
+	Concurrency       int `yaml:"concurrent_requests"`
+}
+
+// Guard configures content inspection.
+type Guard struct {
+	RedactSecrets  bool `yaml:"redact_secrets"`
+	RedactPersonal bool `yaml:"redact_personal_data"`
+	// CaptureContent stores prompts and answers with traces. Off by default,
+	// because traces are read by more people than the data was meant for.
+	CaptureContent bool `yaml:"capture_content"`
+}
+
+// Lifecycle sets the thresholds of the sprawl checks, in days.
+type Lifecycle struct {
+	IdleDays    int `yaml:"idle_days"`
+	SuspendDays int `yaml:"suspend_idle_after_days"`
+	ReviewDays  int `yaml:"review_days"`
+	KeyDays     int `yaml:"key_days"`
+}
+
+// Retention sets how long records are kept, in days.
+type Retention struct {
+	AuditDays int `yaml:"audit_days"`
+	TraceDays int `yaml:"trace_days"`
+}
+
+// Backend is a server that runs models.
+type Backend struct {
+	Name           string  `yaml:"name"`
+	Kind           string  `yaml:"kind"`
+	URL            string  `yaml:"url"`
+	APIKeyEnv      string  `yaml:"api_key_env"`
+	SelfHosted     *bool   `yaml:"self_hosted"`
+	MaxConcurrency int     `yaml:"max_concurrency"`
+	Models         []Model `yaml:"models"`
+}
+
+// Model maps a name on a backend to a catalogue entry and sets its price.
+type Model struct {
+	Name        string   `yaml:"name"`
+	Catalog     string   `yaml:"catalog_id"`
+	Context     int      `yaml:"context"`
+	PriceIn     *float64 `yaml:"price_in"`
+	PriceCached *float64 `yaml:"price_cached"`
+	PriceOut    *float64 `yaml:"price_out"`
+}
+
+// Server is an upstream MCP server. Only this file can define servers that
+// start a local command: the admin API accepts URLs only, so a stolen admin
+// session cannot run programs on the host.
+type Server struct {
+	Name     string            `yaml:"name"`
+	URL      string            `yaml:"url"`
+	TokenEnv string            `yaml:"token_env"`
+	Command  []string          `yaml:"command"`
+	Env      map[string]string `yaml:"env"`
+}
+
+// Default returns the configuration used when nothing is set.
+func Default() Config {
+	return Config{
+		Gateway:  Gateway{Listen: "127.0.0.1:8080", PublicURL: "http://localhost:8080", MaxBodyMB: 20},
+		Admin:    Admin{Listen: "127.0.0.1:8081", PublicURL: "http://localhost:8081"},
+		Database: "sqlite:./data/agentgov.db",
+		KeyFile:  "./data/master.key",
+		Catalog:  Catalog{URL: "https://models.dev/catalog.json", Interval: 6 * time.Hour},
+		Routing: Routing{
+			Explore: 0.05, CostWeight: 0.3, LatencyWeight: 0.1, TrialShare: 0.05,
+			CacheLifetime: 10 * time.Minute, QualityFloor: 0.6,
+		},
+		Tokens:    Tokens{CompactJSON: true, CollapseLogs: true, MaxToolResult: 25_000, CompactAt: 80, KeepRecent: 10},
+		Limits:    Limits{RequestsPerMinute: 120, StepsPerSession: 500, RepeatedCalls: 5, Concurrency: 16},
+		Guard:     Guard{RedactSecrets: true},
+		Lifecycle: Lifecycle{IdleDays: 30, SuspendDays: 90, ReviewDays: 180, KeyDays: 90},
+		Retain:    Retention{AuditDays: 190, TraceDays: 30},
+		LogLevel:  "info",
+	}
+}
+
+// Load reads path on top of the defaults and then applies environment
+// variables. A missing file is not an error, so that containers can be
+// configured with variables alone.
+func Load(path string) (Config, error) {
+	c := Default()
+	raw, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return c, fmt.Errorf("read configuration: %w", err)
+	default:
+		dec := yaml.NewDecoder(bytes.NewReader(raw))
+		dec.KnownFields(true) // a misspelt security setting must not be ignored
+		if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
+			return c, fmt.Errorf("parse %s: %w", path, err)
+		}
+	}
+	for name, dst := range map[string]*string{
+		"AGENTGOV_DATABASE":       &c.Database,
+		"AGENTGOV_KEY_FILE":       &c.KeyFile,
+		"AGENTGOV_GATEWAY_LISTEN": &c.Gateway.Listen,
+		"AGENTGOV_GATEWAY_URL":    &c.Gateway.PublicURL,
+		"AGENTGOV_ADMIN_LISTEN":   &c.Admin.Listen,
+		"AGENTGOV_ADMIN_URL":      &c.Admin.PublicURL,
+		"AGENTGOV_LOG_LEVEL":      &c.LogLevel,
+	} {
+		if v := os.Getenv(name); v != "" {
+			*dst = v
+		}
+	}
+	return c, c.validate()
+}
+
+var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+// ValidName reports whether s can name a backend or an MCP server. Names must
+// not contain "__", which separates server and tool in tool names.
+func ValidName(s string) bool { return nameRE.MatchString(s) }
+
+func (c *Config) validate() error {
+	var errs []error
+	check := func(ok bool, format string, args ...any) {
+		if !ok {
+			errs = append(errs, fmt.Errorf(format, args...))
+		}
+	}
+	share := func(name string, v float64) { check(v >= 0 && v <= 1, "%s must be between 0 and 1", name) }
+	share("routing.explore", c.Routing.Explore)
+	share("routing.cost_weight", c.Routing.CostWeight)
+	share("routing.latency_weight", c.Routing.LatencyWeight)
+	share("routing.trial_share", c.Routing.TrialShare)
+	share("routing.quality_floor", c.Routing.QualityFloor)
+	check(c.Gateway.MaxBodyMB > 0, "gateway.max_body_mb must be positive")
+	check(c.Tokens.CompactAt >= 20 && c.Tokens.CompactAt <= 95, "tokens.compact_at_percent must be between 20 and 95")
+	check(c.Tokens.KeepRecent >= 1, "tokens.keep_recent_steps must be at least 1")
+	check(c.Retain.AuditDays >= 0 && c.Retain.TraceDays >= 1, "retention must keep traces for at least one day")
+	check(c.Catalog.Interval == 0 || c.Catalog.Interval >= time.Minute, "catalog.interval must be 0 (off) or at least 1m")
+	check(slices.Contains([]string{"debug", "info", "warn", "error"}, c.LogLevel), "log_level must be debug, info, warn, or error")
+	for name, v := range map[string]string{"gateway.public_url": c.Gateway.PublicURL, "admin.public_url": c.Admin.PublicURL} {
+		check(validURL(v), "%s must be an http(s) URL", name)
+	}
+	seen := make(map[string]bool)
+	for _, b := range c.Backends {
+		check(ValidName(b.Name), "backend name %q must be lower-case letters, digits, and dashes", b.Name)
+		check(!seen["b:"+b.Name], "backend %q is defined twice", b.Name)
+		check(validURL(b.URL), "backend %q needs an http(s) url", b.Name)
+		check(slices.Contains([]string{"ollama", "openai"}, b.Kind), `backend %q: kind must be "ollama" or "openai"`, b.Name)
+		seen["b:"+b.Name] = true
+	}
+	for _, s := range c.Servers {
+		check(ValidName(s.Name), "mcp server name %q must be lower-case letters, digits, and dashes", s.Name)
+		check(!seen["s:"+s.Name], "mcp server %q is defined twice", s.Name)
+		check((s.URL != "") != (len(s.Command) > 0), "mcp server %q needs either url or command", s.Name)
+		check(s.URL == "" || validURL(s.URL), "mcp server %q needs an http(s) url", s.Name)
+		seen["s:"+s.Name] = true
+	}
+	return errors.Join(errs...)
+}
+
+func validURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}

@@ -1,0 +1,251 @@
+// Package store opens the database and offers small helpers that keep the SQL
+// in the domain packages portable between SQLite and PostgreSQL.
+//
+// The portable subset is: ? placeholders, TEXT, BIGINT, DOUBLE PRECISION and
+// BOOLEAN columns, times as Unix milliseconds, JSON as TEXT, and
+// INSERT ... ON CONFLICT for upserts.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
+	_ "modernc.org/sqlite"             // registers the "sqlite" driver
+)
+
+// ErrNotFound is returned by Get when no row matches.
+var ErrNotFound = errors.New("not found")
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+// Queryer is implemented by both DB and Tx.
+type Queryer interface {
+	Exec(ctx context.Context, query string, args ...any) (int64, error)
+	query(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// DB is a database handle. SQLite uses one writer connection and a separate
+// read pool, because it allows a single writer at a time; PostgreSQL uses one
+// pool for both.
+type DB struct {
+	write, read *sql.DB
+	postgres    bool
+}
+
+// Open connects to a "sqlite:<path>" or "postgres://..." URL and applies any
+// pending migrations.
+func Open(ctx context.Context, rawURL string) (*DB, error) {
+	db, err := connect(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.write.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("connect to database: %w", err)
+	}
+	if err := db.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func connect(rawURL string) (*DB, error) {
+	if path, ok := strings.CutPrefix(rawURL, "sqlite:"); ok {
+		return openSQLite(path)
+	}
+	if strings.HasPrefix(rawURL, "postgres://") || strings.HasPrefix(rawURL, "postgresql://") {
+		pool, err := sql.Open("pgx", rawURL)
+		if err != nil {
+			return nil, fmt.Errorf("open postgres: %w", err)
+		}
+		pool.SetMaxOpenConns(20)
+		pool.SetMaxIdleConns(10)
+		pool.SetConnMaxLifetime(30 * time.Minute)
+		return &DB{write: pool, read: pool, postgres: true}, nil
+	}
+	return nil, errors.New(`database url must start with "sqlite:" or "postgres://"`)
+}
+
+func openSQLite(path string) (*DB, error) {
+	if path == "" || strings.Contains(path, ":memory:") {
+		return nil, errors.New("sqlite needs a file path, for example sqlite:./data/agentgov.db")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create database directory: %w", err)
+	}
+	pragmas := url.Values{"_pragma": {
+		"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "temp_store(MEMORY)",
+	}}
+	open := func(extra string, conns int) (*sql.DB, error) {
+		pool, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?"+pragmas.Encode()+extra)
+		if err != nil {
+			return nil, fmt.Errorf("open sqlite: %w", err)
+		}
+		pool.SetMaxOpenConns(conns)
+		pool.SetMaxIdleConns(conns)
+		return pool, nil
+	}
+	w, err := open("&_txlock=immediate", 1)
+	if err != nil {
+		return nil, err
+	}
+	r, err := open("", 8)
+	if err != nil {
+		_ = w.Close()
+		return nil, err
+	}
+	return &DB{write: w, read: r}, nil
+}
+
+// Close releases every connection.
+func (db *DB) Close() error {
+	if db.postgres {
+		return db.write.Close()
+	}
+	return errors.Join(db.read.Close(), db.write.Close())
+}
+
+// Ping reports whether the database answers.
+func (db *DB) Ping(ctx context.Context) error { return db.read.PingContext(ctx) }
+
+// Kind names the database engine.
+func (db *DB) Kind() string {
+	if db.postgres {
+		return "postgresql"
+	}
+	return "sqlite"
+}
+
+// Exec runs a statement and returns the number of affected rows.
+func (db *DB) Exec(ctx context.Context, query string, args ...any) (int64, error) {
+	return affected(db.write.ExecContext(ctx, db.rebind(query), args...))
+}
+
+func (db *DB) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return db.read.QueryContext(ctx, db.rebind(query), args...)
+}
+
+// Tx is a running transaction.
+type Tx struct {
+	tx *sql.Tx
+	db *DB
+}
+
+// Exec runs a statement and returns the number of affected rows.
+func (t *Tx) Exec(ctx context.Context, query string, args ...any) (int64, error) {
+	return affected(t.tx.ExecContext(ctx, t.db.rebind(query), args...))
+}
+
+func (t *Tx) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return t.tx.QueryContext(ctx, t.db.rebind(query), args...)
+}
+
+// Tx runs fn in a transaction and commits when fn returns nil.
+func (db *DB) Tx(ctx context.Context, fn func(*Tx) error) error {
+	tx, err := db.write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after a successful commit
+	if err := fn(&Tx{tx: tx, db: db}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+func affected(res sql.Result, err error) (int64, error) {
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// rebind turns ? placeholders into $1, $2, ... for PostgreSQL. Question marks
+// inside quoted literals are left alone.
+func (db *DB) rebind(query string) string {
+	if !db.postgres || !strings.Contains(query, "?") {
+		return query
+	}
+	var b strings.Builder
+	b.Grow(len(query) + 16)
+	n, quoted := 0, false
+	for _, c := range query {
+		switch {
+		case c == '\'':
+			quoted = !quoted
+			b.WriteRune(c)
+		case c == '?' && !quoted:
+			n++
+			fmt.Fprintf(&b, "$%d", n)
+		default:
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}
+
+// migrate applies the embedded migrations in file order, each in its own
+// transaction. On PostgreSQL an advisory lock keeps replicas that start
+// together from applying the same file twice.
+func (db *DB) migrate(ctx context.Context) error {
+	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)`); err != nil {
+		return fmt.Errorf("create migration table: %w", err)
+	}
+	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		return err
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		body, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		err = db.Tx(ctx, func(tx *Tx) error {
+			if db.postgres {
+				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7238412)`); err != nil {
+					return err
+				}
+			}
+			var seen int
+			if err := Scalar(ctx, tx, &seen, `SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name); err != nil || seen > 0 {
+				return err
+			}
+			for stmt := range strings.SplitSeq(string(body), ";\n") {
+				if strings.TrimSpace(stmt) == "" {
+					continue
+				}
+				if _, err := tx.Exec(ctx, stmt); err != nil {
+					return fmt.Errorf("%w in %q", err, firstLine(stmt))
+				}
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)`, name, time.Now().UnixMilli())
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("migration %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return line
+}
