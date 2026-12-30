@@ -1,6 +1,6 @@
-// Opens every page of a running platform in Chrome, at the width of a desktop
-// and of a phone, and fails when a page logs an error, misses a file, or is
-// wider than the screen.
+// Opens every page and form of a running platform in Chrome, at the width of a
+// desktop and of a phone, and fails when one logs an error, misses a file, is
+// wider than the screen, or has a button that is too small for its text.
 //
 //   agentgov demo &
 //   AGENTGOV_PASSWORD=... npm run e2e
@@ -50,8 +50,11 @@ async function visit(browser, size, colorScheme) {
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.getByRole('heading', { name: 'Overview' }).waitFor()
 
-  const first = (list) => page.evaluate((path) => fetch(`/api/v1${path}`).then((r) => r.json().then((rows) => rows[0]?.id)), list)
-  const [agent, session] = [await first('/agents'), await first('/sessions')]
+  const get = (path) => page.evaluate((path) => fetch(`/api/v1${path}`).then((r) => r.json()), path)
+  const first = async (path) => (await get(path))[0]?.id
+  const [agent, session, approval] = [await first('/agents'), await first('/sessions'), await first('/approvals')]
+  const tool = (await get('/servers')).flatMap((s) => s.tools).sort((a, b) => Boolean(b.proposed_hash) - Boolean(a.proposed_hash))[0]?.id
+  const model = (await get('/models')).models.sort((a, b) => (b.usage?.calls ?? 0) - (a.usage?.calls ?? 0))[0]?.id
   const details = {
     ...(agent && {
       agent: `/agents/${agent}`,
@@ -60,6 +63,10 @@ async function visit(browser, size, colorScheme) {
       'agent-history': `/agents/${agent}?view=history`,
     }),
     ...(session && { session: `/sessions/${session}` }),
+    ...(approval && { approval: `/approvals/${approval}` }),
+    'register-form': '/agents?register=new',
+    ...(tool && { 'tool-form': `/tools?tool=${encodeURIComponent(tool)}` }),
+    ...(model && { 'model-form': `/models?model=${encodeURIComponent(model)}` }),
   }
   for (const [name, path] of Object.entries({ ...pages, ...details })) {
     if (only.length && !only.includes(name)) continue
@@ -69,7 +76,13 @@ async function visit(browser, size, colorScheme) {
     await page.waitForLoadState('networkidle')
     const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     if (wide > 0) report(`the page is ${wide} pixels wider than the screen`)
-    if (shots) await page.screenshot({ path: `${shots}/${name}-${size}-${colorScheme}.png`, fullPage: true })
+    const cut = await page.evaluate(() =>
+      [...document.querySelectorAll('.button')].filter((b) => b.scrollWidth > b.clientWidth).map((b) => b.textContent),
+    )
+    if (cut.length) report(`too small for their text: ${cut.join(', ')}`)
+    const form = await page.locator('dialog[open]').count()
+    if (name.endsWith('-form') && !form) report('no form opened')
+    if (shots) await page.screenshot({ path: `${shots}/${name}-${size}-${colorScheme}.png`, fullPage: !form })
   }
   await context.close()
   return problems

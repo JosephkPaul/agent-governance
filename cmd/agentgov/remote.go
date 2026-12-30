@@ -68,7 +68,7 @@ func runScan(ctx context.Context, args []string) error {
 		return err
 	}
 	if *asJSON {
-		if err := json.MarshalWrite(os.Stdout, found); err != nil {
+		if err := json.MarshalWrite(os.Stdout, found, json.Deterministic(true)); err != nil {
 			return err
 		}
 	} else {

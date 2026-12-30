@@ -253,7 +253,11 @@ export function Dialog({ title, wide, onClose, children }: { title: string; wide
   const id = useId()
   useEffect(() => {
     const dialog = ref.current
-    if (dialog && !dialog.open) dialog.showModal()
+    if (!dialog || dialog.open) return
+    dialog.showModal()
+    // A form starts in its first field, everything else at its title.
+    const start = dialog.querySelector<HTMLElement>('header + form :is(input, select, textarea)') ?? dialog.querySelector('h2')
+    start?.focus()
   }, [])
   return (
     <dialog
@@ -266,7 +270,9 @@ export function Dialog({ title, wide, onClose, children }: { title: string; wide
       }}
     >
       <header>
-        <h2 id={id}>{title}</h2>
+        <h2 id={id} tabIndex={-1}>
+          {title}
+        </h2>
         <Button tone="quiet" small aria-label="Close" onClick={onClose}>
           ✕
         </Button>

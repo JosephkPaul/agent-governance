@@ -515,6 +515,7 @@ a.tile:hover {
 
 .button {
   display: inline-flex;
+  flex: none;
   gap: 6px;
   align-items: center;
   justify-content: center;
@@ -702,6 +703,10 @@ dialog.wide {
 
 dialog::backdrop {
   background: rgb(0 0 0 / 45%);
+}
+
+dialog h2:focus {
+  outline: none;
 }
 
 dialog > header {
