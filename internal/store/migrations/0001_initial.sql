@@ -417,10 +417,9 @@ CREATE TABLE audit_hashes (
 );
 CREATE TABLE audit_head (
   id   BIGINT PRIMARY KEY,
-  size BIGINT NOT NULL,
-  prev TEXT NOT NULL
+  size BIGINT NOT NULL
 );
-INSERT INTO audit_head (id, size, prev) VALUES (1, 0, '');
+INSERT INTO audit_head (id, size) VALUES (1, 0);
 CREATE TABLE audit_checkpoints (
   size       BIGINT PRIMARY KEY,
   root       TEXT NOT NULL,

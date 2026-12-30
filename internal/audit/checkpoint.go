@@ -1,12 +1,14 @@
 package audit
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,26 +65,25 @@ func (s *Signer) Sign(msg []byte) ([]byte, error) { return ed25519.Sign(s.key, m
 func (s *Signer) Checkpoint(ctx context.Context, db *store.DB, anchor string) error {
 	var signed []byte
 	err := db.Tx(ctx, func(tx *store.Tx) error {
-		h, err := store.Get[head](ctx, tx, `SELECT size, prev FROM audit_head WHERE id = 1`)
+		var size, last int64
+		if err := store.Scalar(ctx, tx, &size, `SELECT size FROM audit_head WHERE id = 1`); err != nil {
+			return err
+		}
+		if err := store.Scalar(ctx, tx, &last, `SELECT COALESCE(MAX(size), 0) FROM audit_checkpoints`); err != nil || size == last {
+			return err
+		}
+		tree, err := loadFrontier(ctx, tx, size)
 		if err != nil {
 			return err
 		}
-		var last int64
-		if err := store.Scalar(ctx, tx, &last, `SELECT COALESCE(MAX(size), 0) FROM audit_checkpoints`); err != nil || h.Size == last {
-			return err
-		}
-		tree, err := loadFrontier(ctx, tx, h.Size)
+		root, err := tlog.TreeHash(size, tree)
 		if err != nil {
 			return err
 		}
-		root, err := tlog.TreeHash(h.Size, tree)
-		if err != nil {
+		if signed, err = note.Sign(&note.Note{Text: formatTree(size, root)}, s); err != nil {
 			return err
 		}
-		if signed, err = note.Sign(&note.Note{Text: formatTree(h.Size, root)}, s); err != nil {
-			return err
-		}
-		return store.Insert(ctx, tx, "audit_checkpoints", checkpointRow{h.Size, root.String(), string(signed), store.Now()})
+		return store.Insert(ctx, tx, "audit_checkpoints", checkpointRow{size, root.String(), string(signed), store.Now()})
 	})
 	if err != nil || signed == nil || anchor == "" {
 		return err
@@ -133,124 +134,144 @@ func (r *Report) problem(format string, args ...any) {
 
 // Verify recomputes the whole tree from the stored leaf hashes, compares it
 // with every signed checkpoint, and compares every stored event with its leaf.
-// Anchored holds signed notes kept outside the database, if any.
+// The log can be written to meanwhile, and its length does not matter for the
+// memory that this needs. Anchored holds signed notes kept outside the
+// database, if any.
 func Verify(ctx context.Context, db *store.DB, vkey string, anchored []string) (Report, error) {
 	r := Report{Problems: []string{}}
 	verifier, err := note.NewVerifier(vkey)
 	if err != nil {
 		return r, err
 	}
-	h, err := store.Get[head](ctx, db, `SELECT size, prev FROM audit_head WHERE id = 1`)
+	// The log goes on growing, so what refers to its length is read first.
+	rows, err := store.Select[checkpointRow](ctx, db, `SELECT `+store.Columns[checkpointRow]()+` FROM audit_checkpoints ORDER BY size`)
 	if err != nil {
 		return r, err
 	}
-	r.Events = h.Size
-	tree, err := rebuild(ctx, db, h.Size, &r)
-	if err != nil {
+	if err := store.Scalar(ctx, db, &r.Events, `SELECT size FROM audit_head WHERE id = 1`); err != nil {
 		return r, err
 	}
-	if err := verifyEvents(ctx, db, h, tree, &r); err != nil {
-		return r, err
-	}
-	rows, err := store.Select[checkpointRow](ctx, db, `SELECT * FROM audit_checkpoints ORDER BY size`)
-	if err != nil {
-		return r, err
-	}
-	notes := anchored
+	notes := slices.Clone(anchored)
 	for _, c := range rows {
 		notes = append(notes, c.Note)
 	}
+	signed := r.open(notes, verifier)
+	const page = 5_000
+	tree := make(hashMap)      // the roots of the complete subtrees so far
+	next, prev := int64(0), "" // what the next stored event should be, and follow
+	for from := int64(0); from < r.Events; from += page {
+		to := min(from+page, r.Events)
+		stored, err := loadHashes(ctx, db, from, to)
+		if err != nil {
+			return r, err
+		}
+		events, err := store.Select[Row](ctx, db, `SELECT `+store.Columns[Row]()+` FROM audit_events WHERE seq >= ? AND seq < ? ORDER BY seq`, from, to)
+		if err != nil {
+			return r, err
+		}
+		for seq := from; seq < to; seq++ {
+			leaf, err := r.grow(tree, seq, stored)
+			if err != nil {
+				return r, err
+			}
+			for len(signed) > 0 && signed[0].size <= seq+1 {
+				if root, err := tlog.TreeHash(seq+1, tree); err != nil || signed[0] != (signedTree{seq + 1, root}) {
+					r.problem("the first %d events do not match the signed checkpoint", signed[0].size)
+				}
+				signed = signed[1:]
+			}
+			if len(events) == 0 || events[0].Seq != seq {
+				continue
+			}
+			row := events[0]
+			events = events[1:]
+			// The oldest events may have been removed, but not some in between.
+			if r.Checked > 0 && seq != next {
+				r.problem("events %d to %d are missing", next, seq-1)
+				prev = ""
+			}
+			hash := tlog.RecordHash([]byte(row.Record))
+			if hash != leaf {
+				r.problem("event %d was changed after it was recorded", seq)
+			}
+			if err := matchColumns(row, prev); err != nil {
+				r.problem("event %d: %v", seq, err)
+			}
+			prev, next = hash.String(), seq+1
+			r.Checked++
+		}
+	}
+	if r.Checked > 0 && next != r.Events {
+		r.problem("events %d to %d are missing", next, r.Events-1)
+	}
+	return r, nil
+}
+
+// signedTree is the content of a checkpoint.
+type signedTree struct {
+	size int64
+	root tlog.Hash
+}
+
+// open returns the trees that were signed, smallest first.
+func (r *Report) open(notes []string, verifier note.Verifier) []signedTree {
+	r.Checkpoints = int64(len(notes))
+	trees := make([]signedTree, 0, len(notes))
 	for _, text := range notes {
-		r.Checkpoints++
 		n, err := note.Open([]byte(text), note.VerifierList(verifier))
 		if err != nil {
 			r.problem("a checkpoint has an invalid signature: %v", err)
 			continue
 		}
 		size, root, err := parseTree(n.Text)
-		if err != nil {
+		switch {
+		case err != nil:
 			r.problem("a checkpoint cannot be read: %v", err)
-			continue
-		}
-		if size > h.Size {
-			r.problem("a signed checkpoint covers %d events but the log holds %d: events were removed from the end", size, h.Size)
-			continue
-		}
-		if got, err := tlog.TreeHash(size, tree); err != nil || got != root {
-			r.problem("the first %d events do not match the signed checkpoint", size)
+		case size > r.Events:
+			r.problem("a signed checkpoint covers %d events but the log holds %d: events were removed from the end", size, r.Events)
+		default:
+			trees = append(trees, signedTree{size, root})
 		}
 	}
-	return r, nil
+	slices.SortFunc(trees, func(a, b signedTree) int { return cmp.Compare(a.size, b.size) })
+	return trees
 }
 
-// rebuild computes every inner hash again from the leaf hashes, so that a
-// forged inner hash cannot hide a change.
-func rebuild(ctx context.Context, db *store.DB, size int64, r *Report) (hashMap, error) {
-	tree := make(hashMap, tlog.StoredHashCount(size))
-	const page = 10_000
-	for from := int64(0); from < size; from += page {
-		to := min(from+page, size)
-		rows, err := store.Select[hashRow](ctx, db, `SELECT idx, hash FROM audit_hashes WHERE idx >= ? AND idx < ? ORDER BY idx`,
-			tlog.StoredHashIndex(0, from), tlog.StoredHashIndex(0, to))
-		if err != nil {
-			return nil, err
-		}
-		stored := make(map[int64]string, len(rows))
-		for _, row := range rows {
-			stored[row.Index] = row.Hash
-		}
-		for seq := from; seq < to; seq++ {
-			idx := tlog.StoredHashIndex(0, seq)
-			leaf, err := tlog.ParseHash(stored[idx])
-			if err != nil {
-				r.problem("the hash of event %d is missing or damaged", seq)
-			}
-			hashes, err := tlog.StoredHashesForRecordHash(seq, leaf, tree)
-			if err != nil {
-				return nil, err
-			}
-			for j, sum := range hashes {
-				tree[idx+int64(j)] = sum
-				if stored[idx+int64(j)] != sum.String() {
-					r.problem("tree hash %d does not match its children", idx+int64(j))
-				}
-			}
-		}
+// loadHashes returns the stored hashes that belong to a range of events.
+func loadHashes(ctx context.Context, db *store.DB, from, to int64) (map[int64]string, error) {
+	rows, err := store.Select[hashRow](ctx, db, `SELECT idx, hash FROM audit_hashes WHERE idx >= ? AND idx < ?`, tlog.StoredHashIndex(0, from), tlog.StoredHashIndex(0, to))
+	stored := make(map[int64]string, len(rows))
+	for _, row := range rows {
+		stored[row.Index] = row.Hash
 	}
-	return tree, nil
+	return stored, err
 }
 
-func verifyEvents(ctx context.Context, db *store.DB, h head, tree hashMap, r *Report) error {
-	const page = 5_000
-	next, prev := int64(0), ""
-	for {
-		rows, err := store.Select[Row](ctx, db, `SELECT `+store.Columns[Row]()+` FROM audit_events WHERE seq >= ? ORDER BY seq LIMIT ?`, next, page)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			if r.Checked > 0 && row.Seq != next {
-				r.problem("events %d to %d are missing", next, row.Seq-1)
-				prev = ""
-			}
-			leaf := tlog.RecordHash([]byte(row.Record))
-			if tree[tlog.StoredHashIndex(0, row.Seq)] != leaf {
-				r.problem("event %d was changed after it was recorded", row.Seq)
-			}
-			if err := matchColumns(row, prev); err != nil {
-				r.problem("event %d: %v", row.Seq, err)
-			}
-			prev, next = leaf.String(), row.Seq+1
-			r.Checked++
-		}
-		if len(rows) < page {
-			break
-		}
+// grow adds the leaf of an event to the tree and returns it. The inner hashes
+// that it completes are computed again, so that a forged one cannot hide a
+// change.
+func (r *Report) grow(tree hashMap, seq int64, stored map[int64]string) (tlog.Hash, error) {
+	first := tlog.StoredHashIndex(0, seq)
+	leaf, err := tlog.ParseHash(stored[first])
+	if err != nil {
+		r.problem("the hash of event %d is missing or damaged", seq)
 	}
-	if r.Checked > 0 && next != h.Size {
-		r.problem("events %d to %d are missing", next, h.Size-1)
+	hashes, err := tlog.StoredHashesForRecordHash(seq, leaf, tree)
+	if err != nil {
+		return leaf, err
 	}
-	return nil
+	for level, sum := range hashes {
+		if level == 0 {
+			continue
+		}
+		if stored[first+int64(level)] != sum.String() {
+			r.problem("tree hash %d does not match its children", first+int64(level))
+		}
+		delete(tree, tlog.StoredHashIndex(level-1, seq>>(level-1)-1)) // it is part of a larger subtree now
+	}
+	top := len(hashes) - 1
+	tree[first+int64(top)] = hashes[top]
+	return leaf, nil
 }
 
 // SplitNotes separates the signed notes of a checkpoint file.

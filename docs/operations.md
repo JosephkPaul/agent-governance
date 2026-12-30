@@ -15,7 +15,7 @@ Keep them apart in your network. Agents need the first address only.
 
 ### One machine
 
-[compose.yaml](../compose.yaml), or the program as a service. SQLite is enough for one copy of the platform, and it was measured with thousands of requests per minute, far more than one machine's models can answer.
+[compose.yaml](../compose.yaml), or the program as a service. SQLite is enough for one copy of the platform: it records far more requests than the models of one machine can answer (see [Size and speed](#size-and-speed)).
 
 ### Several copies, HTTPS, PostgreSQL
 
@@ -50,6 +50,20 @@ gateway:
 ```
 
 A renewed certificate needs a restart.
+
+### Size and speed
+
+Measured with a model server that answers at once, so that only the work of the platform counts. The platform, its database, the model server, and the program that sent the requests shared four virtual processor cores with 2.1 GHz.
+
+| | SQLite | PostgreSQL |
+|---|---|---|
+| Time that the platform adds to a request | 2.4 ms | 2.9 ms |
+| The same with 8 requests at once | 9 ms | 9 ms |
+| Most requests per second | 730 | 850 |
+| Storage per request | 2.5 KB | 3.5 KB |
+| Memory of the platform | 85 MB | 85 MB |
+
+Most of this time goes into recording: a request is complete for the agent only when its audit event is stored. The audit log is one chain, so more copies make an installation more available, not faster. With 600 requests at once, all of them were answered, only later.
 
 ## Configuration
 

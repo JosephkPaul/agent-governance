@@ -82,7 +82,7 @@ client = Anthropic(base_url="http://localhost:8080", api_key=os.environ["AGENTGO
 answer = client.messages.create(model="auto", max_tokens=500, messages=[{"role": "user", "content": "Hello"}])
 ```
 
-Your model server has to support this format. Ollama, vLLM, and SGLang do.
+Your model server has to support this format. Ollama, vLLM, SGLang, and llama.cpp do. The gateway passes this format and the Responses format on unchanged, so it chooses the model but cannot shorten such a conversation. [More about the difference](routing.md).
 
 ### OpenAI Agents SDK, with tools
 
@@ -145,6 +145,7 @@ agent = create_agent(model, tools=[...])
 ```toml
 model = "auto"
 model_provider = "agentgov"
+model_context_window = 32768   # tokens; the window of your models
 
 [model_providers.agentgov]
 name = "Agent Governance"

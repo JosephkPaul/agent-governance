@@ -79,12 +79,45 @@ func TestConcurrentAppendsVerify(t *testing.T) {
 	})
 }
 
+// The log is checked while the platform goes on writing to it.
+func TestVerifyWhileWriting(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		signer, done := newSigner(t), make(chan struct{})
+		fill(t, db, 20)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			defer close(done)
+			for i := range 150 {
+				fill(t, db, 1)
+				if i%10 == 0 {
+					if err := signer.Checkpoint(t.Context(), db, ""); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+		})
+		defer wg.Wait()
+		for running := true; running; {
+			select {
+			case <-done:
+				running = false
+			default:
+			}
+			if r, err := Verify(t.Context(), db, signer.VerifierKey, nil); err != nil || !r.OK() || r.Checked != r.Events {
+				t.Fatalf("got %+v, %v", r, err)
+			}
+		}
+	})
+}
+
 func TestVerifyFindsTampering(t *testing.T) {
 	for name, tc := range map[string]struct{ change, want string }{
 		"edited record":     {`UPDATE audit_events SET record = REPLACE(record, 'allow', 'deny') WHERE seq = 5`, "event 5 was changed"},
 		"edited column":     {`UPDATE audit_events SET decision = 'deny' WHERE seq = 5`, "indexed columns differ"},
 		"deleted event":     {`DELETE FROM audit_events WHERE seq = 5`, "events 5 to 5 are missing"},
 		"deleted tail":      {`DELETE FROM audit_events WHERE seq >= 8`, "events 8 to 9 are missing"},
+		"deleted hash":      {`DELETE FROM audit_hashes WHERE idx = 0`, "the hash of event 0 is missing"},
+		"other root":        {`UPDATE audit_hashes SET hash = (SELECT hash FROM audit_hashes WHERE idx = 0) WHERE idx = 1`, "do not match the signed checkpoint"},
 		"truncated log":     {`UPDATE audit_head SET size = 8`, "events were removed from the end"},
 		"forged inner hash": {`UPDATE audit_hashes SET hash = (SELECT hash FROM audit_hashes WHERE idx = 0) WHERE idx = 2`, "does not match its children"},
 		"forged signature":  {`UPDATE audit_checkpoints SET note = REPLACE(note, '10', '11')`, "invalid signature"},

@@ -74,36 +74,37 @@ type hashRow struct {
 	Hash  string `db:"hash"`
 }
 
-type head struct {
-	Size int64  `db:"size"`
-	Prev string `db:"prev"`
-}
-
 // Write appends events inside the caller's transaction, so that a change and
 // its audit record are stored together or not at all.
 func Write(ctx context.Context, tx *store.Tx, events ...Event) error {
 	if len(events) == 0 {
 		return nil
 	}
-	// The update takes the row lock that puts concurrent writers in order.
-	if _, err := tx.Exec(ctx, `UPDATE audit_head SET size = size + ? WHERE id = 1`, len(events)); err != nil {
+	// The update takes the row lock that puts concurrent writers in order. Every
+	// writer waits for it, so there are only a few statements until the end of
+	// the transaction. Write should be the last thing in it.
+	var size int64
+	if err := store.Scalar(ctx, tx, &size, `UPDATE audit_head SET size = size + ? WHERE id = 1 RETURNING size`, len(events)); err != nil {
 		return fmt.Errorf("audit: lock head: %w", err)
 	}
-	h, err := store.Get[head](ctx, tx, `SELECT size, prev FROM audit_head WHERE id = 1`)
-	if err != nil {
-		return fmt.Errorf("audit: read head: %w", err)
+	first := size - int64(len(events))
+	if first < 0 {
+		return errors.New("audit: the head of the log is missing; restore a backup")
 	}
-	first := h.Size - int64(len(events))
 	tree, err := loadFrontier(ctx, tx, first)
 	if err != nil {
 		return err
+	}
+	prev := ""
+	if first > 0 {
+		prev = tree[tlog.StoredHashIndex(0, first-1)].String()
 	}
 	now := store.Now()
 	rows := make([]Row, 0, len(events))
 	var hashes []hashRow
 	for i, e := range events {
 		seq := first + int64(i)
-		body, err := encode(e, seq, now.Time, h.Prev)
+		body, err := encode(e, seq, now.Time, prev)
 		if err != nil {
 			return err
 		}
@@ -116,7 +117,7 @@ func Write(ctx context.Context, tx *store.Tx, events ...Event) error {
 			tree[idx] = sum
 			hashes = append(hashes, hashRow{idx, sum.String()})
 		}
-		h.Prev = stored[0].String()
+		prev = stored[0].String()
 		rows = append(rows, Row{
 			Seq: seq, At: now, Kind: e.Kind, Actor: e.Actor, AgentID: e.AgentID, SessionID: e.SessionID,
 			Resource: e.Resource, Decision: e.Decision, Record: string(body),
@@ -125,11 +126,7 @@ func Write(ctx context.Context, tx *store.Tx, events ...Event) error {
 	if err := store.Insert(ctx, tx, "audit_events", rows...); err != nil {
 		return err
 	}
-	if err := store.Insert(ctx, tx, "audit_hashes", hashes...); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `UPDATE audit_head SET prev = ? WHERE id = 1`, h.Prev)
-	return err
+	return store.Insert(ctx, tx, "audit_hashes", hashes...)
 }
 
 func encode(e Event, seq int64, at time.Time, prev string) ([]byte, error) {
@@ -165,17 +162,18 @@ func (m hashMap) ReadHashes(indexes []int64) ([]tlog.Hash, error) {
 
 // loadFrontier reads the roots of the complete subtrees that make up a tree of
 // the given size. They are all that is needed to append to it or to compute
-// its root: one hash per set bit of size.
+// its root: one hash per set bit of size. It also reads the last leaf, to which
+// the next event refers.
 func loadFrontier(ctx context.Context, q store.Queryer, size int64) (hashMap, error) {
-	var args []any
-	for level := 0; size>>level > 0; level++ {
+	m := make(hashMap)
+	if size == 0 {
+		return m, nil
+	}
+	args := []any{tlog.StoredHashIndex(0, size-1)}
+	for level := 1; size>>level > 0; level++ {
 		if size>>level&1 == 1 {
 			args = append(args, tlog.StoredHashIndex(level, size>>level-1))
 		}
-	}
-	m := make(hashMap, len(args))
-	if len(args) == 0 {
-		return m, nil
 	}
 	rows, err := store.Select[hashRow](ctx, q,
 		`SELECT idx, hash FROM audit_hashes WHERE idx IN (?`+strings.Repeat(", ?", len(args)-1)+`)`, args...)
