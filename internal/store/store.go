@@ -87,12 +87,21 @@ func openSQLite(path string) (*DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create database directory: %w", err)
 	}
+	// SQLite itself would let every account of this machine read the file.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	name := url.URL{Path: filepath.ToSlash(path)}
 	pragmas := url.Values{"_pragma": {
 		// FULL keeps the audit log complete through a power failure.
 		"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)", "temp_store(MEMORY)",
 	}}
 	open := func(extra string, conns int) (*sql.DB, error) {
-		pool, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?"+pragmas.Encode()+extra)
+		pool, err := sql.Open("sqlite", "file:"+name.EscapedPath()+"?"+pragmas.Encode()+extra)
 		if err != nil {
 			return nil, fmt.Errorf("open sqlite: %w", err)
 		}

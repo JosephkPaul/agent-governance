@@ -102,6 +102,8 @@ func TestCommandsWithoutPlatform(t *testing.T) {
 	contains(t, p.refuse("init"), "agentgov.yaml")
 	contains(t, p.run("audit", "verify"), "The audit log is intact.") // of an empty database
 
+	p.write("agentgov.yaml", fmt.Sprintf("admin: {listen: %q}\n", freeAddress(t)))
+	contains(t, p.refuse("health"), "/readyz")
 	p.write("agentgov.yaml", "databse: x\n")
 	contains(t, p.refuse("serve"), "configuration", "databse")
 }
@@ -152,6 +154,8 @@ func TestCommandsWithPlatform(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+
+	contains(t, p.run("health"), "ready")
 
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}

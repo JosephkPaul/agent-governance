@@ -3,6 +3,9 @@ package store_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -45,6 +48,31 @@ func TestRoundTrip(t *testing.T) {
 			t.Fatalf("got %v, want ErrNotFound", err)
 		}
 	})
+}
+
+// The name of a directory may contain what has a meaning in a URL, and only the
+// owner may read the files.
+func TestDatabaseFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Agent Governance 100%41 #1")
+	file := filepath.Join(dir, "agentgov.db")
+	db, err := store.Open(t.Context(), "sqlite:"+file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 3 {
+		t.Fatalf("got %v, %v; want the database and its two journals", files, err)
+	}
+	for _, f := range files {
+		info, err := f.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %v", f.Name(), info.Mode())
+		}
+	}
 }
 
 func TestTxRollsBack(t *testing.T) {

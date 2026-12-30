@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/JosephkPaul/agent-governance/internal/app"
 	"github.com/JosephkPaul/agent-governance/internal/audit"
@@ -47,6 +51,47 @@ func runDemo(ctx context.Context, args []string) error {
 		return err
 	}
 	return demo.Run(ctx, cfg, version, web.Files(), os.Stdout, newLogger(cfg.LogLevel))
+}
+
+// runHealth is for containers, which have no other program to check with.
+func runHealth(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("health", flag.ContinueOnError)
+	file := configFlag(fs)
+	if err := parse(fs, args, "health [flags]", 0); err != nil {
+		return err
+	}
+	cfg, err := load(*file)
+	if err != nil {
+		return err
+	}
+	host, port, err := net.SplitHostPort(cfg.Admin.Listen)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "localhost"
+	}
+	scheme := "http"
+	if cfg.Admin.TLS.Cert != "" {
+		scheme = "https"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+net.JoinHostPort(host, port)+"/readyz", http.NoBody)
+	if err != nil {
+		return err
+	}
+	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // nothing secret is sent, and the certificate is for another name
+	}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the platform is not ready: %s", resp.Status)
+	}
+	fmt.Println("ready")
+	return nil
 }
 
 // open connects to the database of a platform without starting it.

@@ -29,6 +29,7 @@ func commands() []command {
 		{"serve", "run the platform", runServe},
 		{"demo", "run the platform with invented agents, models, and traffic", runDemo},
 		{"init", "write a commented configuration file", runInit},
+		{"health", "ask the platform on this machine whether it is ready", runHealth},
 		{"user", "add an account, or give it a new password", runUser},
 		{"scan", "find agents in source code and report them to the platform", runScan},
 		{"policy", "check a policy file, or put it into force", runPolicy},
