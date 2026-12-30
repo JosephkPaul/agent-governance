@@ -265,7 +265,10 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 		}
 		p := &plan{target: d, reason: move.reason, choice: choice, since: len(req.Messages)}
 		if move.reason == newSession {
-			if p.reason = choice.Reason; c.want.models != nil {
+			switch p.reason = choice.Reason; {
+			case len(excluded) > 0:
+				p.reason = router.ReasonFailover // the first choice did not answer
+			case c.want.models != nil:
 				p.reason = router.ReasonRequested
 			}
 		}

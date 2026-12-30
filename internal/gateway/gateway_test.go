@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -309,6 +310,29 @@ func TestFailover(t *testing.T) {
 	resp, body := p.chat(503, `{"model":"lab/small","messages":[{"role":"user","content":"Hi"}]}`)
 	if !strings.Contains(body, codeUnavailable) || resp.Header.Get("Retry-After") == "" {
 		t.Errorf("got %s", body)
+	}
+}
+
+func TestFailoverIsNamedOnTheFirstRequest(t *testing.T) {
+	servers := []*models{newModels(t, "lab/small", "lab/large"), newModels(t, "lab/small", "lab/large")}
+	p := newPlatform(t, storetest.Open(t), nil, servers...)
+	for _, r := range []struct{ path, body, answer string }{
+		{"/v1/chat/completions", `{"model":"auto","messages":[{"role":"user","content":"Hi"}]}`, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"Hello"}}]}`},
+		{"/v1/messages", `{"model":"lab/small","max_tokens":10,"messages":[{"role":"user","content":"Hi"}]}`, `{"id":"msg_1","type":"message","usage":{"input_tokens":5,"output_tokens":1}}`},
+	} {
+		var calls atomic.Int32
+		for _, s := range servers {
+			s.respond(func(llm.Request) (int, string) {
+				if calls.Add(1) == 1 {
+					return 500, `{"error":{"message":"XML syntax error"}}`
+				}
+				return 200, r.answer
+			})
+		}
+		resp, body := p.post(r.path, r.body)
+		if got := resp.Header.Get("X-Agentgov-Decision"); resp.StatusCode != 200 || got != router.ReasonFailover {
+			t.Errorf("%s: got %d %s with the reason %q", r.path, resp.StatusCode, body, got)
+		}
 	}
 }
 

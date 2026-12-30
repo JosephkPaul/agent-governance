@@ -202,7 +202,9 @@ func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked i
 	})
 	p := &plan{target: d, choice: choice, reason: choice.Reason}
 	switch {
-	case c.want.models != nil:
+	case len(excluded) > 0:
+		p.reason = router.ReasonFailover
+	case c.want.models != nil && !c.want.models[s.ModelID]:
 		p.reason = router.ReasonRequested
 	case s.DeploymentID != "":
 		p.reason = router.ReasonFailover

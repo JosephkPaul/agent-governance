@@ -59,6 +59,9 @@ func TestPriorsRankModelsPlausibly(t *testing.T) {
 		{"deepseek/deepseek-v4.1-flash-1214", "openai/gpt-oss-20b"},
 		{"openai/gpt-oss-120b", "openai/gpt-oss-20b"},
 		{"google/gemma-4-31b-it", "google/gemma-4-e4b-it"},
+		{"alibaba/qwen3.5-4b", "alibaba/qwen3.5-2b"},
+		{"alibaba/qwen3.5-2b", "alibaba/qwen3.5-0.8b"},
+		{"google/gemma-4-e4b-it", "google/gemma-4-e2b-it"},
 	} {
 		strong, weak := priors[pair[0]], priors[pair[1]]
 		if strong.Skill[Coding] <= weak.Skill[Coding] {

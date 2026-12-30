@@ -3,6 +3,7 @@ package catalog
 import (
 	"math"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/JosephkPaul/agent-governance/internal/stats"
@@ -133,7 +134,7 @@ func Priors(cards []Card) map[string]Prior {
 		}
 		for _, skill := range skills {
 			s := strength[i][skill]
-			z := (ability[i] + s.sum/(s.n+shrink) - mean) / sd
+			z := (ability[i]+s.sum/(s.n+shrink)-mean)/sd - tiny(&cards[i])*shrink/(count[i]+shrink)
 			// Map the ranking to success rates: about a third of the tasks for
 			// the weakest models and most of them for the strongest.
 			p.Skill[skill] = 0.35 + 0.5*stats.NormalCDF(z)
@@ -142,6 +143,29 @@ func Priors(cards []Card) map[string]Prior {
 	}
 	return priors
 }
+
+// tiny returns by how many standard deviations a model is weaker than release
+// date and price suggest because it is very small. Hardly any results are
+// published for models under four billion parameters, so this cannot be learned
+// from the catalogue. The step comes from the only family that was measured at
+// every size: Qwen3.5 with 4, 2, and 0.8 billion parameters scores 27, 16, and
+// 9 on the Artificial Analysis Intelligence Index (March 2026).
+func tiny(c *Card) float64 {
+	const threshold, perHalving = 4, 0.9
+	m := sizeRE.FindStringSubmatch(c.ID)
+	if m == nil {
+		return 0
+	}
+	size, _ := strconv.ParseFloat(m[1], 64)
+	if m[2] == "m" {
+		size /= 1000
+	}
+	return perHalving * max(math.Log2(threshold/size), 0)
+}
+
+// sizeRE finds the number of parameters that many names state, in millions or
+// billions.
+var sizeRE = regexp.MustCompile(`[-_]e?(\d+(?:\.\d+)?)([mb])(?:$|[-_:])`)
 
 // traits are the features behind a guess: a constant, the release date in
 // years, and the logarithm of the price, which grows with the model's size.
