@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -227,12 +228,10 @@ func (db *DB) migrate(ctx context.Context) error {
 			if err := Scalar(ctx, tx, &seen, `SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name); err != nil || seen > 0 {
 				return err
 			}
-			for stmt := range strings.SplitSeq(string(body), ";\n") {
-				if strings.TrimSpace(stmt) == "" {
-					continue
-				}
+			for _, stmt := range statements(string(body)) {
 				if _, err := tx.Exec(ctx, stmt); err != nil {
-					return fmt.Errorf("%w in %q", err, firstLine(stmt))
+					line, _, _ := strings.Cut(stmt, "\n")
+					return fmt.Errorf("%w in %q", err, line)
 				}
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)`, name, time.Now().UnixMilli())
@@ -245,7 +244,16 @@ func (db *DB) migrate(ctx context.Context) error {
 	return nil
 }
 
-func firstLine(s string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
-	return line
+var commentRE = regexp.MustCompile(`(?m)^\s*--.*$`)
+
+// statements splits a migration file. Statements end with a semicolon at the
+// end of a line, and comments stand on their own lines.
+func statements(file string) []string {
+	var out []string
+	for stmt := range strings.SplitSeq(commentRE.ReplaceAllString(file, ""), ";\n") {
+		if stmt = strings.TrimSpace(stmt); stmt != "" {
+			out = append(out, stmt)
+		}
+	}
+	return out
 }

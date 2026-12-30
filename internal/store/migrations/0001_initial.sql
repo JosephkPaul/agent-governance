@@ -1,12 +1,17 @@
 -- Portable schema for SQLite and PostgreSQL. Times are Unix milliseconds with
 -- 0 meaning "never". Columns described as JSON hold JSON text.
 
--- Bumped by every change that the gateway must notice (see package control).
+-- One row. The version is bumped by every change that the gateway must notice;
+-- "halted" is the emergency stop for all agents.
 CREATE TABLE control (
-  id      BIGINT PRIMARY KEY,
-  version BIGINT NOT NULL
+  id            BIGINT PRIMARY KEY,
+  version       BIGINT NOT NULL,
+  halted        BOOLEAN NOT NULL,
+  halted_by     TEXT NOT NULL,
+  halted_reason TEXT NOT NULL,
+  halted_at     BIGINT NOT NULL
 );
-INSERT INTO control (id, version) VALUES (1, 1);
+INSERT INTO control (id, version, halted, halted_by, halted_reason, halted_at) VALUES (1, 1, FALSE, '', '', 0);
 
 -- People who use the dashboard and the admin API.
 CREATE TABLE users (
@@ -44,6 +49,7 @@ CREATE TABLE agents (
   containment_reason TEXT NOT NULL,
   spec               TEXT NOT NULL,
   proposed           TEXT NOT NULL,
+  requested_by       TEXT NOT NULL,
   revision           BIGINT NOT NULL,
   approved_by        TEXT NOT NULL,
   approved_at        BIGINT NOT NULL,
