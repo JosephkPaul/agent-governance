@@ -240,8 +240,8 @@ func TestStreamAndRedaction(t *testing.T) {
 		if strings.Contains(seen, secret) {
 			t.Error("the model has seen the secret")
 		}
-		holder := seen[strings.Index(seen, "REDACTED_"):]
-		holder, _, _ = strings.Cut(holder, " ")
+		_, holder, _ := strings.Cut(seen, "REDACTED_")
+		holder, _, _ = strings.Cut("REDACTED_"+holder, " ")
 		half := len(holder) / 2
 		return 200, fmt.Sprintf("data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"use %s\"},\"finish_reason\":null}]}\n\n", holder[:half]) +
 			fmt.Sprintf("data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"%s!\"},\"finish_reason\":null}]}\n\n", holder[half:]) +
@@ -345,10 +345,11 @@ func TestStuckSessionMovesToStrongerModelAndBack(t *testing.T) {
 		t.Fatalf("got %s because of %q", got, why)
 	}
 	sent := m.last()
-	text := ""
+	var told strings.Builder
 	for _, msg := range sent.Messages {
-		text += msg.Content.Text() + "\n"
+		told.WriteString(msg.Content.Text() + "\n")
 	}
+	text := told.String()
 	for _, want := range []string{"You must not change the public API", "internal/parser/date.go", "date_test.go:41"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the stronger model was not told %q", want)

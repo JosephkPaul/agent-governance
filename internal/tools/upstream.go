@@ -142,7 +142,7 @@ func (m *Manager) connect(s *Server) (*mcp.ClientSession, error) {
 		if len(w.Command) == 0 {
 			return nil, errors.New("the configuration file no longer has a command for this server")
 		}
-		cmd := exec.Command(w.Command[0], w.Command[1:]...) //nolint:gosec // only the configuration file can set the command
+		cmd := exec.Command(w.Command[0], w.Command[1:]...) //nolint:gosec,noctx // set in the configuration file, and runs as long as the platform
 		// The command gets the variables it needs to start, not the secrets of
 		// the gateway.
 		for _, name := range []string{"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "LANG"} {

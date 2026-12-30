@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -239,7 +240,7 @@ func BenchmarkChoose(b *testing.B) {
 	r := New(NewArms(nil), settings())
 	var models []Candidate
 	for i := range 20 {
-		models = append(models, candidate(fmt.Sprint(i), 0.5+float64(i)/50, 0.1*float64(i+1)))
+		models = append(models, candidate(strconv.Itoa(i), 0.5+float64(i)/50, 0.1*float64(i+1)))
 	}
 	for b.Loop() {
 		r.Choose(Query{Task: CodeEdit, Explore: true, Tokens: Load{In: 1000, Out: 100}}, models)

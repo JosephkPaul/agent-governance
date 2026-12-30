@@ -3,6 +3,7 @@ package demo
 import (
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -30,8 +31,8 @@ type world struct {
 	third   *mcp.Server       // the tool server that turns malicious
 }
 
-func newWorld() (*world, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func newWorld(ctx context.Context) (*world, error) {
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
@@ -243,14 +244,14 @@ func (w *world) tool(ctx context.Context, agent, session string, call toolCall) 
 	if err := json.Unmarshal(res, &out); err != nil {
 		return "", err
 	}
-	text := ""
+	var text strings.Builder
 	for _, c := range out.Result.Content {
-		text += c.Text
+		text.WriteString(c.Text)
 	}
 	if out.Result.IsError {
-		return "", fmt.Errorf("%s", text)
+		return "", errors.New(text.String())
 	}
-	return text, nil
+	return text.String(), nil
 }
 
 func (w *world) post(ctx context.Context, path, agent, session string, body []byte) ([]byte, error) {

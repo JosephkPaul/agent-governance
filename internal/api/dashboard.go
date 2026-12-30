@@ -30,7 +30,7 @@ func dashboard(files fs.FS) http.Handler {
 					// The name contains a digest of the content.
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				}
-				http.ServeFileFS(w, r, files, name)
+				http.ServeFileFS(w, r, files, name) //nolint:gosec // a cleaned path in an embedded file system
 				return
 			}
 		}

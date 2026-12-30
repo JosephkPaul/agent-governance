@@ -57,7 +57,8 @@ data: [DONE]
 
 func TestStreamAssembly(t *testing.T) {
 	var a Assembler
-	r, raw, usageOnly, done := NewEventReader(strings.NewReader(stream)), "", 0, false
+	var raw strings.Builder
+	r, usageOnly, done := NewEventReader(strings.NewReader(stream)), 0, false
 	for {
 		e, err := r.Next()
 		if errors.Is(err, io.EOF) {
@@ -66,7 +67,7 @@ func TestStreamAssembly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw += string(e.Raw)
+		raw.Write(e.Raw)
 		if e.Done() {
 			done = true
 			continue
@@ -89,8 +90,8 @@ func TestStreamAssembly(t *testing.T) {
 	if got.Tokens != (Tokens{20, 16, 9}) || usageOnly != 1 || !done {
 		t.Errorf("got tokens %+v, %d usage chunks, done=%v", got.Tokens, usageOnly, done)
 	}
-	if want := strings.TrimPrefix(stream, ": keep-alive\n\n") + "\n\n"; raw != want {
-		t.Errorf("events must keep their exact text:\n got %q\nwant %q", raw, want)
+	if want := strings.TrimPrefix(stream, ": keep-alive\n\n") + "\n\n"; raw.String() != want {
+		t.Errorf("events must keep their exact text:\n got %q\nwant %q", raw.String(), want)
 	}
 }
 

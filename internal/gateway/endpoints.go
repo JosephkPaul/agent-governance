@@ -245,7 +245,7 @@ func (g *Gateway) traces(w http.ResponseWriter, r *http.Request) {
 	}
 	kind, body := trace.Answer(r.Header, rejected, "malformed spans were dropped")
 	w.Header().Set("Content-Type", kind)
-	_, _ = w.Write(body)
+	_, _ = w.Write(body) //nolint:gosec // Protocol Buffers or JSON, never HTML
 }
 
 // resolver connects the names in spans with agents and models. Senders that are

@@ -1,10 +1,12 @@
 package audit
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,7 +53,7 @@ func TestConcurrentAppendsVerify(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := range 50 {
 			wg.Go(func() {
-				if err := l.Append(t.Context(), Event{Kind: "llm.call", Actor: "agent:a", Resource: fmt.Sprint(i)}, Event{Kind: "x", Actor: "system"}); err != nil {
+				if err := l.Append(t.Context(), Event{Kind: "llm.call", Actor: "agent:a", Resource: strconv.Itoa(i)}, Event{Kind: "x", Actor: "system"}); err != nil {
 					t.Error(err)
 				}
 			})
@@ -64,7 +66,7 @@ func TestConcurrentAppendsVerify(t *testing.T) {
 		}
 		wg.Wait()
 		l.Close()
-		if err := l.Append(t.Context(), Event{Kind: "late"}); err != ErrClosed {
+		if err := l.Append(t.Context(), Event{Kind: "late"}); !errors.Is(err, ErrClosed) {
 			t.Errorf("append after close: got %v, want ErrClosed", err)
 		}
 		if err := signer.Checkpoint(t.Context(), db, ""); err != nil {

@@ -137,7 +137,7 @@ func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Heade
 			header.Set("X-Api-Key", p.target.APIKey)
 		}
 		watchdog.Reset(silence)
-		resp, err := c.Pool.Send(ctx, p.target.Backend, p.target.APIKey, c.api.Path(), header, body, patient)
+		resp, err := c.Pool.Send(ctx, p.target.Backend, p.target.APIKey, c.api.Path(), header, body, patient) //nolint:bodyclose // closed through the heartbeat
 		var u *backend.Unavailable
 		switch {
 		case errors.As(err, &u) && ctx.Err() == nil:

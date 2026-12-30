@@ -136,7 +136,8 @@ func (k *Keyring) Encrypt(label, plaintext string) string {
 	if plaintext == "" {
 		return ""
 	}
-	return base64.StdEncoding.EncodeToString(k.aead.Seal(nil, nil, []byte(plaintext), []byte(label)))
+	sealed := k.aead.Seal(nil, nil, []byte(plaintext), []byte(label)) //nolint:gosec // this cipher makes its own random nonce
+	return base64.StdEncoding.EncodeToString(sealed)
 }
 
 // Decrypt opens a value sealed by Encrypt with the same label.

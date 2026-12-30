@@ -57,7 +57,7 @@ func Run(ctx context.Context, cfg config.Config, version string, dashboard fs.FS
 
 // Open builds the demo in a directory without serving it.
 func Open(ctx context.Context, cfg config.Config, dir, version, password string, dashboard fs.FS, log *slog.Logger) (_ *app.App, _ *world, err error) {
-	w, err := newWorld()
+	w, err := newWorld(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

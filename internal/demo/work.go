@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,7 +63,7 @@ var jobs = []job{
 		"Version 2.%d is here. Search is faster, exports are new, and signing in works more reliably."},
 }
 
-func fill(text string, n int) string { return strings.ReplaceAll(text, "%d", fmt.Sprint(n)) }
+func fill(text string, n int) string { return strings.ReplaceAll(text, "%d", strconv.Itoa(n)) }
 
 func jsonValue(s string) jsontext.Value { return jsontext.Value(s) }
 

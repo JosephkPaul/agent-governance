@@ -2,6 +2,7 @@ package sprawl
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -196,7 +197,7 @@ func TestUpdate(t *testing.T) {
 		status(Closed, 1)
 		check(Update(ctx, db, []Finding{a, b})) // b is back
 		status(Open, 1)
-		if err := Dismiss(ctx, db, "user:x", "fnd_unknown", "", true); err != ErrStatus {
+		if err := Dismiss(ctx, db, "user:x", "fnd_unknown", "", true); !errors.Is(err, ErrStatus) {
 			t.Errorf("got %v", err)
 		}
 	})

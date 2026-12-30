@@ -20,15 +20,17 @@ const drain = 25 * time.Second
 
 // Run serves agents and people until the context ends.
 func (a *App) Run(ctx context.Context) error {
-	agents, err := net.Listen("tcp", a.Config.Gateway.Listen)
+	var listen net.ListenConfig
+	agents, err := listen.Listen(ctx, "tcp", a.Config.Gateway.Listen)
 	if err != nil {
 		return fmt.Errorf("the gateway cannot listen: %w", err)
 	}
-	people, err := net.Listen("tcp", a.Config.Admin.Listen)
+	defer func() { _ = agents.Close() }()
+	people, err := listen.Listen(ctx, "tcp", a.Config.Admin.Listen)
 	if err != nil {
-		_ = agents.Close()
 		return fmt.Errorf("the dashboard cannot listen: %w", err)
 	}
+	defer func() { _ = people.Close() }()
 	if err := a.welcome(ctx); err != nil {
 		return err
 	}

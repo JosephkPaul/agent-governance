@@ -66,8 +66,8 @@ func Sight(ctx context.Context, db *store.DB, actor string, sightings ...Sightin
 				return ErrSighting
 			}
 			now := store.Now()
-			print := session.Digest(s.Source, strings.ToLower(s.Name), s.Location)
-			d, err := store.Get[Discovery](ctx, tx, `SELECT `+store.Columns[Discovery]()+` FROM discoveries WHERE fingerprint = ?`, print)
+			fingerprint := session.Digest(s.Source, strings.ToLower(s.Name), s.Location)
+			d, err := store.Get[Discovery](ctx, tx, `SELECT `+store.Columns[Discovery]()+` FROM discoveries WHERE fingerprint = ?`, fingerprint)
 			switch {
 			case err == nil:
 				d.Sightings++
@@ -80,7 +80,7 @@ func Sight(ctx context.Context, db *store.DB, actor string, sightings ...Sightin
 				}
 			case errors.Is(err, store.ErrNotFound):
 				d = Discovery{
-					ID: ids.New("dsc"), Fingerprint: print, Source: s.Source, Name: s.Name, Location: s.Location, Framework: s.Framework,
+					ID: ids.New("dsc"), Fingerprint: fingerprint, Source: s.Source, Name: s.Name, Location: s.Location, Framework: s.Framework,
 					Evidence: store.JSON[map[string]any]{V: s.Evidence}, Status: Open, Sightings: 1, FirstSeen: now, LastSeen: now,
 				}
 				if err := store.Insert(ctx, tx, "discoveries", d); err != nil {

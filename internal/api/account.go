@@ -173,7 +173,7 @@ func (a *API) cookieName() string {
 }
 
 func (a *API) setCookie(w http.ResponseWriter, value string, age int) {
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // not secure only when the platform itself is served without TLS
 		Name: a.cookieName(), Value: value, Path: "/", MaxAge: age, HttpOnly: true, Secure: a.secure(), SameSite: http.SameSiteStrictMode,
 	})
 }

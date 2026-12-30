@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -33,14 +34,11 @@ func newManager(t *testing.T, db *store.DB) *Manager {
 func fakeOllama(t *testing.T, names *atomic.Pointer[[]string]) *httptest.Server {
 	mux := http.NewServeMux()
 	list := func(names []string, extra string) string {
-		out := ""
+		out := make([]string, len(names))
 		for i, n := range names {
-			if i > 0 {
-				out += ","
-			}
-			out += fmt.Sprintf(`{"name":%q%s}`, n, extra)
+			out[i] = fmt.Sprintf(`{"name":%q%s}`, n, extra)
 		}
-		return `{"models":[` + out + `]}`
+		return `{"models":[` + strings.Join(out, ",") + `]}`
 	}
 	mux.HandleFunc("GET /api/tags", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, list(*names.Load(), "")) })
 	mux.HandleFunc("GET /api/ps", func(w http.ResponseWriter, _ *http.Request) {

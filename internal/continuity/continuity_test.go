@@ -122,10 +122,11 @@ func TestPrepareKeepsAllContextThatFits(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: the view must apply to its own conversation", name)
 		}
-		all := ""
+		var text strings.Builder
 		for _, x := range out {
-			all += x.Content.Text() + "\n"
+			text.WriteString(x.Content.Text() + "\n")
 		}
+		all := text.String()
 		for _, fact := range []string{"BILL-482", "€1,250.00", "Never change the public API.", "locale/fr.json", "careful engineer"} {
 			if !strings.Contains(all, fact) {
 				t.Errorf("%s: %q was lost", name, fact)

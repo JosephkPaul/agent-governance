@@ -54,11 +54,11 @@ func openPostgres(t testing.TB, server string) *store.DB {
 		t.Fatal(err)
 	}
 	schema := strings.ToLower(ids.New("test"))
-	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
+	if _, err := admin.ExecContext(t.Context(), "CREATE SCHEMA "+schema); err != nil {
 		t.Fatalf("create test schema: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE")
+		_, _ = admin.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
 		_ = admin.Close()
 	})
 	u, err := url.Parse(server)

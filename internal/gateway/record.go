@@ -43,7 +43,7 @@ func (c *call) settle(ctx context.Context, res result, req *llm.Request) {
 	}
 	delta := c.delta(res)
 	c.updateState(res, req)
-	spans := append(c.observed, c.span(res, delta, elapsed))
+	spans := append(slices.Clip(c.observed), c.span(res, delta, elapsed))
 	event := audit.Event{
 		Kind: "model.call", Actor: "agent:" + c.agent.ID, AgentID: c.agent.ID, SessionID: s.ID, Resource: "model:" + d.ModelID, Decision: audit.Allow,
 		Detail: map[string]any{

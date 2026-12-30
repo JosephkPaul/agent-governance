@@ -89,26 +89,30 @@ type project struct {
 // sighting for each project in it. It reports names and places only, never the
 // content of a file.
 func Scan(root string) ([]Sighting, error) {
+	dir, err := os.OpenRoot(root) // a link in a repository cannot lead outside
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	files := dir.FS()
 	projects := make(map[string]*project) // by directory
 	homes := make(map[string]bool)        // directories with a manifest
 	type hit struct{ dir, file, kind, value string }
 	var hits []hit
-	err := filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(files, ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil // unreadable, for example another user's directory
+			return nil //nolint:nilerr // unreadable, for example another user's directory
 		}
-		rel, _ := filepath.Rel(root, name)
-		rel = filepath.ToSlash(rel)
 		base := d.Name()
 		if d.IsDir() {
 			hidden := strings.HasPrefix(base, ".") && !slices.Contains([]string{".claude", ".github", ".cursor", ".vscode", ".opencode", ".codex", ".well-known"}, base)
-			if name != root && (hidden || slices.Contains(skipped, base)) {
+			if rel != "." && (hidden || slices.Contains(skipped, base)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
-			return nil // links could lead outside
+			return nil
 		}
 		dir := path.Dir(rel)
 		manifest := slices.Contains(manifests, base) || strings.HasSuffix(base, ".csproj") || strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")
@@ -126,11 +130,11 @@ func Scan(root string) ([]Sighting, error) {
 			return nil
 		}
 		if info, err := d.Info(); err != nil || info.Size() > maxScanned {
-			return nil
+			return nil //nolint:nilerr // a file that cannot be read tells nothing
 		}
-		text, err := os.ReadFile(name)
+		text, err := fs.ReadFile(files, rel)
 		if err != nil || bytes.IndexByte(text[:min(len(text), 1000)], 0) >= 0 {
-			return nil
+			return nil //nolint:nilerr // the same, or a binary file
 		}
 		for _, label := range labelsIn(base, text, manifest) {
 			hits = append(hits, hit{dir, rel, "framework", label})
@@ -175,7 +179,7 @@ func Scan(root string) ([]Sighting, error) {
 			add(&p.settings, h.value)
 		}
 	}
-	name, origin := repository(root)
+	name, origin := repository(root, files)
 	out := []Sighting{}
 	for home, p := range projects {
 		s := Sighting{Source: Repository, Name: path.Base(home), Location: path.Join(origin, home)}
@@ -302,14 +306,14 @@ var originRE = regexp.MustCompile(`(?s)\[remote "origin"\][^\[]*?url\s*=\s*(\S+)
 
 // repository returns the name of a directory and where it comes from. The
 // address of a Git remote can contain a password, which is left out.
-func repository(root string) (name, origin string) {
+func repository(root string, files fs.FS) (name, origin string) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		abs = root
 	}
 	name = filepath.Base(abs)
 	origin = name
-	config, err := os.ReadFile(filepath.Join(root, ".git", "config"))
+	config, err := fs.ReadFile(files, ".git/config")
 	if err != nil {
 		return name, origin
 	}

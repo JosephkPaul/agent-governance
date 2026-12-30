@@ -80,7 +80,7 @@ func (r *Ridge) Fit(start []float64, penalty float64) []float64 {
 	copy(a, r.Gram)
 	for i := range r.Dim {
 		a[i*r.Dim+i] += penalty
-		b[i] = r.Cross[i] + penalty*start[i]
+		b[i] = r.Cross[i] + penalty*start[i] //nolint:gosec // one weight for each dimension
 	}
 	return solve(a, b)
 }
