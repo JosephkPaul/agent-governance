@@ -38,10 +38,10 @@ func TestDefaultPolicy(t *testing.T) {
 	local := Model{ID: "lab/open", License: "open_source", SelfHosted: true}
 	limited := Model{ID: "lab/limited", License: "restricted", SelfHosted: true}
 	schema := parseSchema(t, `{"type":"object","properties":{"path":{"type":"string"}}}`)
-	read := NewTool("files__read", "files", Read, false, schema)
-	write := NewTool("files__write", "files", Write, false, schema)
-	remove := NewTool("files__delete", "files", Destructive, false, schema)
-	fetch := NewTool("web__fetch", "web", Read, true, schema)
+	read := NewTool(Tool{Name: "files__read", Server: "files", Effect: Read}, schema)
+	write := NewTool(Tool{Name: "files__write", Server: "files", Effect: Write}, schema)
+	remove := NewTool(Tool{Name: "files__delete", Server: "files", Effect: Destructive}, schema)
+	fetch := NewTool(Tool{Name: "web__fetch", Server: "web", Effect: Read, OpenWorld: true}, schema)
 	if problems := set.Check([]*Tool{read, write, remove, fetch}); len(problems) > 0 {
 		t.Fatalf("the default policy must validate: %v", problems)
 	}
@@ -78,7 +78,7 @@ const refund = `{"type":"object","required":["amount","currency"],"properties":{
 	"$defs":{"customer":{"type":"object","properties":{"vip":{"type":"boolean"}}}}}`
 
 func TestRulesOnArguments(t *testing.T) {
-	tool := NewTool("pay__refund", "pay", Write, false, parseSchema(t, refund))
+	tool := NewTool(Tool{Name: "pay__refund", Server: "pay", Effect: Write}, parseSchema(t, refund))
 	set := compile(t, `
 		@id("small") permit (principal, action == Gov::Action::"pay__refund", resource)
 			when { context.input.amount.lessThanOrEqual(decimal("100.0")) && context.input.currency == "EUR" };
@@ -151,7 +151,7 @@ func TestVersions(t *testing.T) {
 }
 
 func BenchmarkCallTool(b *testing.B) {
-	set, tool := compile(b, Default), NewTool("pay__refund", "pay", Write, false, parseSchema(b, refund))
+	set, tool := compile(b, Default), NewTool(Tool{Name: "pay__refund", Server: "pay", Effect: Write}, parseSchema(b, refund))
 	args := map[string]any{"amount": 5.0, "currency": "EUR"}
 	for b.Loop() {
 		set.CallTool(Agent{ID: "a", Risk: "low"}, tool, Session{}, args, false)

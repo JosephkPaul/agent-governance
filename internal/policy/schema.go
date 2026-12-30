@@ -30,13 +30,14 @@ type Tool struct {
 	Server    string
 	Effect    string
 	OpenWorld bool // talks to systems outside the organisation
+	Sensitive bool // returns data that must not leave
 	args      argType
 }
 
 // NewTool prepares a tool. Rules can test the arguments whose JSON type has a
 // Cedar counterpart; the others are invisible to rules.
-func NewTool(name, server, effect string, openWorld bool, input *jsonschema.Schema) *Tool {
-	t := &Tool{Name: name, Server: server, Effect: effect, OpenWorld: openWorld}
+func NewTool(tool Tool, input *jsonschema.Schema) *Tool {
+	t := &tool
 	var ok bool
 	if t.args, ok = mapType(input, input, 0); !ok || !strings.HasPrefix(t.args.cedar, "{") {
 		t.args = recordType(nil, nil)
@@ -47,7 +48,7 @@ func NewTool(name, server, effect string, openWorld bool, input *jsonschema.Sche
 func (t *Tool) entities(e cedar.EntityMap) cedar.EntityUID {
 	id, server := uid("Tool", t.Name), uid("Server", t.Server)
 	entity(e, server, nil)
-	entity(e, id, cedar.RecordMap{"effect": cedar.String(t.Effect), "open_world": cedar.Boolean(t.OpenWorld)}, server)
+	entity(e, id, cedar.RecordMap{"effect": cedar.String(t.Effect), "open_world": cedar.Boolean(t.OpenWorld), "sensitive": cedar.Boolean(t.Sensitive)}, server)
 	return id
 }
 
@@ -63,7 +64,7 @@ const baseSchema = `namespace Gov {
   entity Agent in [Team] = { environment: String, risk: String, data: Set<String> };
   entity Model = { license: String, lifecycle: String, publisher: String, backend: String, self_hosted: Bool };
   entity Server;
-  entity Tool in [Server] = { effect: String, open_world: Bool };
+  entity Tool in [Server] = { effect: String, open_world: Bool, sensitive: Bool };
   type Session = { untrusted: Bool, sensitive: Bool };
   action use_model appliesTo { principal: [Agent], resource: [Model], context: { session: Session, approved: Bool } };
   action see_tool appliesTo { principal: [Agent], resource: [Tool], context: { approved: Bool } };

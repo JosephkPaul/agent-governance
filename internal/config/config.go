@@ -142,6 +142,11 @@ type Server struct {
 	TokenEnv string            `yaml:"token_env"`
 	Command  []string          `yaml:"command"`
 	Env      map[string]string `yaml:"env"`
+	// Internal allows an address in a private network or on this machine.
+	Internal bool `yaml:"internal"`
+	// TrustTools approves the tools that the server offers at first contact.
+	// Tools that appear or change later always wait for a review.
+	TrustTools bool `yaml:"trust_tools"`
 }
 
 // Default returns the configuration used when nothing is set.
