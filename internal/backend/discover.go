@@ -349,6 +349,9 @@ func (s *synchroniser) ensureModel(ctx context.Context, o offer, card *catalog.C
 	if m.Lifecycle != catalog.Available || m.DecidedBy != "" || m.Card.V.Custom {
 		return m.ID, nil // someone has decided, or has to
 	}
+	if class := m.Card.V.Class(); class != catalog.OpenSource && class != catalog.Permissive {
+		return m.ID, nil // the licence limits the use, so a person has to decide
+	}
 	state, note := catalog.Trial, "New on a model server. It gets a small share of low-risk work until there is evidence."
 	if s.first[m.Card.V.Kind] {
 		state, note = catalog.Approved, "Approved as one of the first models of this installation."

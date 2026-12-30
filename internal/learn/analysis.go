@@ -43,7 +43,7 @@ type Cell struct {
 // Advice is a conclusion that a person can act on.
 type Advice struct {
 	Task       string  `json:"task"`
-	Kind       string  `json:"kind"` // better, cheaper, or wait
+	Kind       string  `json:"kind"` // better, cheaper, promising, or wait
 	ModelID    string  `json:"model_id"`
 	Instead    string  `json:"instead_of,omitzero"`
 	Difference float64 `json:"difference"` // in success rate
@@ -52,7 +52,7 @@ type Advice struct {
 	Text       string  `json:"text"`
 }
 
-// Report is the complete analysis.
+// Analysis is the comparison of all models over some days.
 type Analysis struct {
 	Days   int      `json:"days"`
 	Cells  []Cell   `json:"cells"`
@@ -62,7 +62,7 @@ type Analysis struct {
 const (
 	enough    = 30   // checked outcomes that a model needs for a comparison
 	shrink    = 5    // outcomes at which a difficulty level gets half its own weight
-	tolerance = 0.03 // loss in success rate that a much cheaper model may have
+	tolerance = 0.05 // loss in success rate that a much cheaper model may have
 	cheaper   = 0.2  // saving that makes a switch worthwhile
 )
 
@@ -176,6 +176,7 @@ func advise(cells []Cell) []Advice {
 		return []Advice{{Task: incumbent.Task, Kind: "wait", ModelID: incumbent.ModelID, Text: fmt.Sprintf("%d of %d checked outcomes are there. Report more outcomes to compare models on this task type.", incumbent.Sessions, enough)}}
 	}
 	var out []Advice
+	var hint *Advice // the cheapest model that may be good enough, but is not proven to be
 	for _, c := range cells {
 		if c.ModelID == incumbent.ModelID || !c.Enough {
 			continue
@@ -195,10 +196,21 @@ func advise(cells []Cell) []Advice {
 		case a.Difference-a.Margin > -tolerance && a.Saving >= cheaper:
 			a.Kind = "cheaper"
 			a.Text = fmt.Sprintf("%s does as well as %s and costs %.0f%% less per solved task.", c.ModelID, incumbent.ModelID, 100*a.Saving)
+		case a.Difference > -tolerance && a.Saving >= cheaper:
+			a.Kind = "promising"
+			a.Text = fmt.Sprintf("%s solves %.0f%% of these tasks and %s %.0f%%, for %.0f%% less per solved task. The difference is still uncertain by %.0f points.",
+				c.ModelID, 100*c.Adjusted, incumbent.ModelID, 100*incumbent.Adjusted, 100*a.Saving, 100*a.Margin)
+			if hint == nil || a.Saving > hint.Saving {
+				hint = &a
+			}
+			continue
 		default:
 			continue
 		}
 		out = append(out, a)
+	}
+	if len(out) == 0 && hint != nil {
+		out = append(out, *hint)
 	}
 	slices.SortFunc(out, func(x, y Advice) int { return cmp.Compare(y.Difference, x.Difference) })
 	return out

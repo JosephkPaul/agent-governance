@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/JosephkPaul/agent-governance/internal/catalog"
@@ -39,6 +41,35 @@ func TestClassify(t *testing.T) {
 	}
 	if got := Classify(Opening{User: "Migrate the entire codebase to the new distributed queue", Tools: coder}).Complexity; got == Low {
 		t.Errorf("a migration must not be easy, got %s", got)
+	}
+}
+
+// The requests in the file were written by hand, so the share of right answers
+// says that a change did no harm, not how good the classifier is in practice.
+func TestClassifyKnownRequests(t *testing.T) {
+	raw, err := os.ReadFile("testdata/requests.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, total := 0, 0
+	for line := range strings.Lines(string(raw)) {
+		fields := strings.Split(strings.TrimRight(line, "\n"), "\t")
+		if len(fields) != 3 {
+			continue
+		}
+		o := Opening{User: fields[1]}
+		if fields[2] != "" {
+			o.Tools = strings.Split(fields[2], ",")
+		}
+		total++
+		if got := Classify(o).Task; got == fields[0] {
+			right++
+		} else {
+			t.Logf("got %s, want %s: %s", got, fields[0], fields[1])
+		}
+	}
+	if total < 100 || float64(right) < 0.95*float64(total) {
+		t.Errorf("%d of %d requests were classified correctly", right, total)
 	}
 }
 

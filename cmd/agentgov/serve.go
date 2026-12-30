@@ -11,6 +11,7 @@ import (
 
 	"github.com/JosephkPaul/agent-governance/internal/app"
 	"github.com/JosephkPaul/agent-governance/internal/audit"
+	"github.com/JosephkPaul/agent-governance/internal/demo"
 	"github.com/JosephkPaul/agent-governance/internal/identity"
 	"github.com/JosephkPaul/agent-governance/internal/secrets"
 	"github.com/JosephkPaul/agent-governance/internal/store"
@@ -33,6 +34,19 @@ func runServe(ctx context.Context, args []string) error {
 	}
 	defer a.Close()
 	return a.Run(ctx)
+}
+
+func runDemo(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
+	file := configFlag(fs)
+	if err := parse(fs, args, "demo [flags]", 0); err != nil {
+		return err
+	}
+	cfg, err := load(*file)
+	if err != nil {
+		return err
+	}
+	return demo.Run(ctx, cfg, version, web.Files(), os.Stdout, newLogger(cfg.LogLevel))
 }
 
 // open connects to the database of a platform without starting it.

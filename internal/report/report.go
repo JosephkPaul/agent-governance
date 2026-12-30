@@ -59,7 +59,7 @@ type Savings struct {
 	ShortenedUSD float64 `json:"shortened_usd"` // tokens that were never sent
 	CachedUSD    float64 `json:"cached_usd"`    // tokens that servers read from their prompt cache
 	RoutedUSD    float64 `json:"routed_usd"`    // compared with sending everything to Reference
-	Reference    string  `json:"reference"`     // the strongest approved model
+	Reference    string  `json:"reference"`     // the approved model in use that does best on this work
 	Without      float64 `json:"without_usd"`   // what Reference would have cost
 }
 
@@ -73,8 +73,9 @@ type row struct {
 
 const maxDays = 366
 
-// Of reports the usage of the last days, of one agent or of all.
-func Of(ctx context.Context, q store.Queryer, rules *control.Snapshot, days int, agentID string) (Usage, error) {
+// Of reports the usage of the last days, of one agent or of all. The arms say
+// which model does best, for the comparison of costs.
+func Of(ctx context.Context, q store.Queryer, rules *control.Snapshot, arms *router.Arms, days int, agentID string) (Usage, error) {
 	days = min(max(days, 1), maxDays)
 	today := time.Now().UTC()
 	day := func(ago int) string { return today.AddDate(0, 0, -ago).Format(time.DateOnly) }
@@ -128,7 +129,7 @@ func Of(ctx context.Context, q store.Queryer, rules *control.Snapshot, days int,
 		return ""
 	})
 	u.Tasks = ranked(tasks, func(string) string { return "" })
-	u.Savings = savings(rules, u)
+	u.Savings = savings(rules, arms, u)
 	return u, nil
 }
 
@@ -145,7 +146,7 @@ func ranked(m map[string]*Totals, name func(string) string) []Group {
 	return out
 }
 
-func savings(rules *control.Snapshot, u Usage) Savings {
+func savings(rules *control.Snapshot, arms *router.Arms, u Usage) Savings {
 	s := Savings{ShortenedUSD: u.Total.SavedUSD}
 	prices := make(map[string]catalog.Price) // the lowest price at which a model is offered here
 	for _, d := range rules.Deployments {
@@ -154,16 +155,17 @@ func savings(rules *control.Snapshot, u Usage) Savings {
 		}
 	}
 	best := -1.0
-	for id := range prices {
-		if m := rules.Models[id]; m.Lifecycle != catalog.Approved || m.Card.V.Kind != catalog.Chat {
+	for _, used := range u.Models {
+		m := rules.Models[used.Key]
+		if _, offered := prices[used.Key]; !offered || m == nil || m.Lifecycle != catalog.Approved || m.Card.V.Kind != catalog.Chat {
 			continue
 		}
-		skill := 0.0
-		for _, v := range rules.Priors[id].Skill {
-			skill += v / float64(len(rules.Priors[id].Skill))
+		solved := 0.0 // of the work in this period, if this model had done all of it
+		for _, t := range u.Tasks {
+			solved += float64(t.Calls) * arms.Belief(t.Key, m.ID, rules.Priors[m.ID]).Mean
 		}
-		if skill > best || skill == best && id < s.Reference {
-			best, s.Reference = skill, id
+		if solved > best {
+			best, s.Reference = solved, m.ID
 		}
 	}
 	for _, m := range u.Models {

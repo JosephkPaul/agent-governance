@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"net/http"
 
 	"github.com/JosephkPaul/agent-governance/internal/identity"
@@ -47,7 +48,7 @@ func (a *API) sprawl(mux *http.ServeMux) {
 	})
 
 	a.on(mux, "GET /findings", identity.Viewer, func(r *request) (any, error) {
-		return sprawl.Findings(r.Context(), a.DB, r.query("status"))
+		return sprawl.Findings(r.Context(), a.DB, cmp.Or(r.query("status"), sprawl.Open))
 	})
 	a.on(mux, "POST /findings/check", identity.Operator, func(r *request) (any, error) {
 		if err := a.CheckSprawl(r.Context()); err != nil {

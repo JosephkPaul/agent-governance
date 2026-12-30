@@ -51,7 +51,7 @@ func (a *App) jobs() []job {
 			_, err := learn.JudgeByBehaviour(ctx, a.DB)
 			return err
 		}},
-		{"sprawl", 5 * time.Minute, true, a.checkSprawl},
+		{"sprawl", 5 * time.Minute, true, a.CheckSprawl},
 		{"idle agents", time.Hour, true, func(ctx context.Context) error {
 			in, err := a.inventory(ctx)
 			if err != nil {
@@ -132,7 +132,7 @@ func (a *App) inventory(ctx context.Context) (sprawl.Inputs, error) {
 	return in, errors.Join(errs[:]...)
 }
 
-func (a *App) checkSprawl(ctx context.Context) error {
+func (a *App) CheckSprawl(ctx context.Context) error {
 	in, err := a.inventory(ctx)
 	if err != nil {
 		return err

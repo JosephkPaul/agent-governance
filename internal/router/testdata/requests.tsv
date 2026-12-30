@@ -1,0 +1,126 @@
+# Opening requests of sessions: expected task type, text, and names of offered tools.
+code_debug	The build of pull request 4812 fails with a nil pointer panic in the test suite. Find the cause and propose a fix.	run_tests,get_diff
+code_debug	Our CI is red since yesterday, the integration tests time out. Can you find out why?	run_tests,get_logs
+code_debug	I get "TypeError: undefined is not a function" when I click the save button.	
+code_debug	The service crashes with OOM after a few hours. Investigate.	bash,read_file
+code_debug	Tests are failing on main, please fix them.	bash,edit_file
+code_debug	npm install fails with ERESOLVE could not resolve dependency tree.	
+code_debug	Why is this query so slow? It takes 40 seconds and then the app returns a 504 error.	
+code_debug	The deploy job broke after the last commit. Track down the regression.	bash,git_log
+code_debug	Users report that uploads hang at 99 %. Reproduce it and repair it.	bash,edit_file
+code_debug	Program exits with code 139 right after start.	bash
+code_debug	getUser returns null although the row exists in the table. What is going on?	read_file,bash
+code_debug	After upgrading to React 20 the page stays blank.	read_file,edit_file
+code_debug	docker compose up says port is already allocated.	
+code_edit	Add dark mode to the settings page.	read_file,edit_file,bash
+code_edit	Create a REST endpoint that returns the list of active users with pagination.	edit_file
+code_edit	Write a Python script that renames all files in a folder by date.	
+code_edit	Update the dependencies and replace the deprecated API calls.	edit_file,bash
+code_edit	Make the login form accessible for screen readers.	edit_file,read_file
+code_edit	Implement a retry with exponential backoff for the HTTP client.	edit_file,bash
+code_edit	Extend the CLI with a --json flag.	edit_file
+code_edit	Convert this class component to a function component with hooks.	
+code_edit	Build a small web page with a countdown timer.	
+code_edit	Let users upload an avatar. Store it in S3.	edit_file,bash
+code_edit	Move the validation logic into its own package.	edit_file,read_file
+code_edit	Generate a TypeScript client from this OpenAPI file.	
+code_edit	Write a SQL migration that adds a column "archived" to the projects table.	edit_file,bash
+code_edit	Replace moment.js with date-fns everywhere.	edit_file,grep
+code_review	Review pull request 4812. Look for bugs, missing tests, and unclear names.	get_diff,run_tests
+code_review	Please take a look at my changes in PR #33 and tell me if anything is off.	
+code_review	Audit this module for security problems and bad practices.	read_file,grep
+code_review	Give feedback on the following diff before I merge it.	
+code_review	Walk me through how the authentication middleware in this repo works.	read_file,grep
+code_review	Can you check this function for edge cases I missed?	
+code_review	Look over the attached patch and point out problems.	
+code_review	Explain what this class does and how it is used across the project.	read_file,grep
+code_review	Review the changes on branch feature/login for correctness and style.	bash,read_file
+code_review	Is this implementation of quicksort correct? Any problems you see in the code?	
+code_review	Assess the quality of the code in src/payments and suggest improvements.	read_file,grep
+code_review	Compare these two versions of the method and tell me which is cleaner.	
+code_review	Do a security check of the login controller.	read_file,grep
+data_analysis	Analyse the churn by customer segment for week 12 with SQL and explain the largest change in the data.	query
+data_analysis	How many orders did we get per country last month?	run_sql
+data_analysis	Plot revenue over time and tell me if there is a seasonal pattern.	python
+data_analysis	Which marketing channel has the best conversion rate? The numbers are in the attached table.	
+data_analysis	Compare the average basket size of new and returning customers.	run_sql
+data_analysis	There is a CSV with sensor readings. Find outliers.	python
+data_analysis	Calculate the median response time per endpoint from these logs.	
+data_analysis	What share of tickets was closed within 24 hours in Q3?	run_sql
+data_analysis	Group the survey answers by age and show the mean score.	python
+data_analysis	Forecast next quarter's sales from the last three years.	python
+data_analysis	Show me the top ten products by margin.	query
+documents	Read invoice 7002, extract the supplier, the amount, and the due date from the document, and post it to the ledger.	find_invoice,post_entry
+documents	Pull all names and addresses out of this scanned form and return JSON.	
+documents	Classify these support emails as billing, technical, or other.	
+documents	Go through the attached contract and list every termination clause.	read_pdf
+documents	Turn this PDF table into a spreadsheet.	read_pdf
+documents	Tag each of the following product descriptions with a category.	
+documents	Get the IBAN and the total from this receipt.	
+documents	Transcribe the handwritten note in this image.	
+documents	Compare the two versions of the agreement and list what changed.	read_document
+documents	Fill the attached application form with the data below.	
+documents	Which of these emails are spam? Answer with a list of ids.	
+documents	From the delivery notes below, get order number, date, and quantity as JSON.	
+planning	We want to split our monolith into services. Lay out an approach with phases and risks.	
+planning	Design a database schema for a library with loans and reservations.	
+planning	Help me think about the pros and cons of buying versus building a data platform.	
+planning	Create a project plan for the office move in June.	
+planning	What would be the best strategy to migrate 200 servers to the cloud within a year?	
+planning	Outline the architecture of a real-time chat for one million users.	
+planning	Break this goal down into milestones: launch the app in Japan.	
+planning	How should we roll out the new CRM across five countries?	
+planning	Which database should we choose for an event store with 50k writes per second, and why?	
+planning	I have 6 weeks to prepare for a marathon. Give me a week by week schedule.	
+planning	Prove that the square root of 2 is irrational.	
+planning	Propose a testing concept for a medical device.	
+question	What is the capital of Australia?	
+question	Explain the difference between TCP and UDP.	
+question	How do I boil an egg?	
+question	Is it safe to run PostgreSQL in Kubernetes?	
+question	Who wrote "Faust"?	
+question	Can cats eat cheese?	
+question	What does HTTP status 418 mean?	
+question	Tell me a fun fact about otters.	
+question	How long does it take to fly to Mars?	
+question	Why is the sky blue?	
+question	Which planet has the most moons?	
+question	What's the difference between a virus and a bacterium?	
+tool_action	Ticket 4812 came in: the customer cannot sign in after the last update. Find related tickets, look the customer up, and add a first answer to the ticket.	search_tickets,get_customer,update_ticket
+tool_action	Book a meeting room for Tuesday at 10 and invite the design team.	create_event,send_invite
+tool_action	Cancel order 5521 and notify the customer.	cancel_order,send_email
+tool_action	Reset the password of user jdoe.	reset_password
+tool_action	Move all cards from "Doing" to "Done" that are older than a week.	list_cards,move_card
+tool_action	Create a ticket for the broken printer on floor 3 and assign it to IT.	create_ticket
+tool_action	Send the weekly report to all managers.	send_email
+tool_action	Approve the vacation request of Maria.	list_requests,approve_request
+tool_action	Restart the staging server and tell me when it is back.	restart_server,get_status
+tool_action	Put a reminder in my calendar for Friday 3 pm.	create_event
+tool_action	Mark invoice 88 as paid.	update_invoice
+tool_action	Turn off the lights in the kitchen.	set_light
+tool_action	Assign the three oldest open tickets to Sam.	list_tickets,assign_ticket
+tool_action	Give Anna access to the finance folder.	grant_access
+web_research	Research on the web what competitors announced this week, compare the sources, and summarise the news.	search,fetch
+web_research	Find recent papers about retrieval augmented generation and list the main findings.	web_search
+web_research	What are people saying about the new iPhone? Check the internet.	web_search,web_fetch
+web_research	Who are the top five vendors for warehouse robots? Include links.	web_search
+web_research	Look for reviews of the restaurant "Alma" in Lisbon and recommend a dish.	web_search
+web_research	Gather background on the EU AI Act deadlines with sources.	search_web,fetch_url
+web_research	What happened in the markets today?	web_search
+web_research	Find out which airlines fly directly from Berlin to Nairobi.	web_search
+web_research	Collect statistics about remote work from credible publications.	web_search,fetch
+web_research	Is there a newer version of the ISO 27001 standard? Link the source.	web_search
+web_research	Give me an overview of open source vector databases, with references.	web_search
+writing	Write the release notes for version 2.41 in a friendly tone. Changes: faster search, new export, fewer sign-in problems.	
+writing	Summarize this meeting transcript in five bullet points.	
+writing	Make this paragraph sound more professional.	
+writing	Compose a reply to this angry customer. Apologise and offer a voucher.	
+writing	Translate the following text to French.	
+writing	Draft a blog post about our new pricing.	
+writing	Shorten this text to 100 words.	
+writing	Correct the grammar in my cover letter.	
+writing	Write a LinkedIn post announcing our Series A.	
+writing	Turn these notes into a short story for children.	
+writing	Rework this text so that it is easier to read.	
+writing	Give me three alternative subject lines for this email.	
+writing	What did we agree on? Condense the thread below into key decisions.	

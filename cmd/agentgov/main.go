@@ -27,6 +27,7 @@ type command struct {
 func commands() []command {
 	return []command{
 		{"serve", "run the platform", runServe},
+		{"demo", "run the platform with invented agents, models, and traffic", runDemo},
 		{"init", "write a commented configuration file", runInit},
 		{"user", "add an account, or give it a new password", runUser},
 		{"scan", "find agents in source code and report them to the platform", runScan},

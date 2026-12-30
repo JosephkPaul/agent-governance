@@ -100,7 +100,7 @@ func (a *API) status(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	respond(w, http.StatusOK, map[string]any{"needs_setup": n == 0})
+	respond(w, http.StatusOK, map[string]any{"needs_setup": n == 0, "demo": strings.HasSuffix(a.Version, "-demo")})
 }
 
 // setup creates the first account.

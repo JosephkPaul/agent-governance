@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/backend"
 	"github.com/JosephkPaul/agent-governance/internal/identity"
 	"github.com/JosephkPaul/agent-governance/internal/learn"
+	"github.com/JosephkPaul/agent-governance/internal/registry"
 	"github.com/JosephkPaul/agent-governance/internal/report"
 	"github.com/JosephkPaul/agent-governance/internal/session"
 	"github.com/JosephkPaul/agent-governance/internal/sprawl"
@@ -26,7 +28,7 @@ type overview struct {
 	Urgent    []sprawl.Finding  `json:"urgent"`
 	Approvals int               `json:"approvals"` // waiting for a person
 	Reviews   int               `json:"reviews"`   // tools to look at
-	Requests  int               `json:"requests"`  // agents to approve
+	Requests  int               `json:"requests"`  // agents, or changes of agents, to approve
 	Running   int               `json:"running"`
 	Models    map[string]int    `json:"models"` // by lifecycle
 	Deployed  int               `json:"deployed"`
@@ -54,7 +56,7 @@ type sessionPage struct {
 func (a *API) insight(mux *http.ServeMux) {
 	a.on(mux, "GET /overview", identity.Viewer, a.overview)
 	a.on(mux, "GET /usage", identity.Viewer, func(r *request) (any, error) {
-		return report.Of(r.Context(), a.DB, a.Rules.Now(), days(r), r.query("agent"))
+		return a.usage(r.Context(), days(r), r.query("agent"))
 	})
 	a.on(mux, "GET /routing", identity.Viewer, func(r *request) (any, error) {
 		analysis, err := learn.Analyse(r.Context(), a.DB, a.Arms, a.Rules.Now().Priors, days(r))
@@ -105,13 +107,17 @@ func (a *API) insight(mux *http.ServeMux) {
 	})
 }
 
+func (a *API) usage(ctx context.Context, days int, agentID string) (report.Usage, error) {
+	return report.Of(ctx, a.DB, a.Rules.Now(), a.Arms, days, agentID)
+}
+
 func days(r *request) int { return max(1, min(r.number("days", 30), 365)) }
 
 func (a *API) overview(r *request) (any, error) {
 	ctx, rules := r.Context(), a.Rules.Now()
 	out := overview{Control: rules.Control, Findings: make(map[string]int), Models: make(map[string]int)}
 	var err error
-	if out.Usage, err = report.Of(ctx, a.DB, rules, days(r), ""); err != nil {
+	if out.Usage, err = a.usage(ctx, days(r), ""); err != nil {
 		return nil, err
 	}
 	open, err := sprawl.Findings(ctx, a.DB, sprawl.Open)
@@ -138,7 +144,7 @@ func (a *API) overview(r *request) (any, error) {
 		}
 	}
 	for _, agent := range rules.Agents {
-		if agent.RequestedBy != "" {
+		if agent.Approval == registry.Pending || agent.Proposed.V != nil {
 			out.Requests++
 		}
 	}

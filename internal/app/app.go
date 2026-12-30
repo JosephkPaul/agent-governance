@@ -167,7 +167,7 @@ func (a *App) handlers(version string, dashboard fs.FS) error {
 	mux.Handle("/", api.New(api.Services{
 		Config: a.Config, Version: version, DB: a.DB, Keys: a.Keys, Registry: a.Registry, Catalog: a.Catalog,
 		Backends: a.Backends, Servers: a.Servers, People: a.People, Rules: a.Rules, Gate: a.gate, Arms: a.arms,
-		Signer: a.Signer, Metrics: counters, Log: a.Log, Dashboard: dashboard, CheckSprawl: a.checkSprawl, SyncModels: a.syncModels,
+		Signer: a.Signer, Metrics: counters, Log: a.Log, Dashboard: dashboard, CheckSprawl: a.CheckSprawl, SyncModels: a.syncModels,
 	}).Handler())
 	a.people = mux
 	return nil

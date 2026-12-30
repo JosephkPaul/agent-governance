@@ -67,7 +67,7 @@ func (a *API) catalogue(r *request) (any, error) {
 		return nil, err
 	}
 	rules := a.Rules.Now()
-	usage, err := report.Of(r.Context(), a.DB, rules, 30, "")
+	usage, err := a.usage(r.Context(), 30, "")
 	if err != nil {
 		return nil, err
 	}

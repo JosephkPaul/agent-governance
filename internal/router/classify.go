@@ -68,44 +68,67 @@ type Class struct {
 	Declared   bool   `json:"declared"`
 }
 
+// signal is a pattern that speaks for a task type. Some patterns mean much more
+// when the request is about code: "review" can be about a hotel.
 type signal struct {
-	task    string
-	weight  float64
-	pattern *regexp.Regexp
+	task         string
+	weight, code float64 // without and with a context of code
+	pattern      *regexp.Regexp
 }
 
-func words(task string, weight float64, alternatives string) signal {
-	return signal{task, weight, regexp.MustCompile(`(?i)\b(?:` + alternatives + `)`)}
+func words(task string, weight, code float64, alternatives string) signal {
+	return signal{task, weight, code, regexp.MustCompile(`(?i)\b(?:` + alternatives + `)\b`)}
+}
+
+// orders matches verbs only where they give an order, such as at the start of
+// a sentence.
+func orders(task string, weight, code float64, verbs string) signal {
+	return signal{task, weight, code, regexp.MustCompile(`(?im)(?:^|[.!?:;,]\s+|\b(?:please|and|then|you|to|must|should|let's)\s+)(?:` + verbs + `)\b`)}
 }
 
 var userSignals = []signal{
-	words(CodeEdit, 2, `implement|refactor|add (?:a |an |the )?(?:feature|function|method|endpoint|class|component|field|flag)|write (?:a |an |the )?(?:function|class|script|program|unit tests?|component)|rename|migrate|port (?:it|this) to`),
-	words(CodeDebug, 2.5, `debug|fix(?:es|ing)? (?:the |this |a |my )?(?:\w+ )?(?:bug|error|test|build|crash|issue|failure)|stack ?trace|traceback|failing tests?|why does (?:it|this) (?:fail|crash)|segfault|exception`),
-	words(CodeReview, 2, `review (?:this|the|my) (?:code|pr|pull request|diff|change)|explain (?:this|the) (?:code|function|class|repo|codebase)|code review|what does this (?:code|function|class)`),
-	words(WebResearch, 2, `research|search (?:the )?(?:web|internet|online)|find (?:sources|articles|papers|out)|latest news|look up|compare (?:vendors|products|prices)|browse`),
-	words(DataAnalysis, 2, `sql|query|dataset|data ?frame|csv|spreadsheet|pivot|aggregate|correlat\w+|regression|chart|plot|metrics?|average|median`),
-	words(Documents, 2, `extract|parse|convert|invoice|contract|pdf|receipt|ocr|fill (?:in|out)|classify|label|structured (?:data|output)|redact`),
-	words(Writing, 2, `summari[sz]e|summary|draft|rewrite|proofread|translate|write (?:a |an |the )?(?:email|letter|post|article|report|blog|speech|press release|description)|tl;?dr|tone`),
-	words(Planning, 2, `plan|design|architect\w*|strategy|roadmap|prove|proof|derive|trade-?offs?|think through|step by step|optimi[sz]e the`),
-	words(ToolAction, 1.5, `create (?:a |an |the )?(?:ticket|issue|event|meeting|task|order|record|user)|send (?:a |an |the )?(?:message|email|invite)|schedule|book|update (?:the |a )?(?:ticket|record|status|crm)|deploy|restart|cancel|refund`),
-	words(Question, 1, `what|who|when|where|which|how|why|is|are|does|can|explain`),
+	words(CodeDebug, 0.75, 2.25, `fail(?:s|ed|ing|ures?)?|crash\w*|broken?|errors?|exceptions?|panics?|hangs?|time[sd]? ?outs?|bugs?|buggy|regressions?|segfaults?|oom|memory leaks?|stack ?traces?|(?:not|never) work(?:s|ing)?|doesn't work|stopped working|is red|slow|deadlocks?|flaky|root cause|debug\w*|reproduce|(?:returns?|is|are) (?:null|nil|undefined|empty|wrong)|blank|unexpected\w*|nothing happens|no output|permission denied|not found|cannot|can\'t|unable to|exits? with|already (?:allocated|in use|exists)|going on|goes wrong`),
+	{CodeDebug, 2.5, 2.5, regexp.MustCompile(`\b[A-Z]\w+(?:Error|Exception)\b|\bE[A-Z]{5,}\b|(?i)nil pointer|null pointer|undefined is not`)},
+	orders(CodeDebug, 0.5, 1.5, `fix(?:es|ing)?|repair|investigate|track down|find (?:out why|the (?:cause|bug|problem))`),
+	words(CodeReview, 0.25, 2.75, `(?:code )?reviews?|reviewing|audit|assess|evaluate|quality|correct|cleaner|better|improvements?|problems|feedback|look (?:at|over)|check|point out|walk me through|explain\w*|understand|how .{0,60} works?|what .{0,40} does`),
+	orders(CodeReview, 0, 1, `review|audit|assess|check|look (?:at|over)|explain`),
+	orders(CodeEdit, 0.25, 2, `add|implement|create|write|make|update|convert|build|extend|refactor|rename|migrate|replace|remove|port|change|support|integrate|upgrade|introduce|fix|generate|let users|move|split|store|rewrite`),
+	words(CodeEdit, 0.5, 1.5, `implement|refactor|endpoint|web ?page|website|script|--[a-z][\w-]+ flag`),
+	words(WebResearch, 1.75, 0.75, `research|(?:on|search|check|browse) (?:the )?(?:web|internet)|online|sources|articles|papers|latest|recent|news|today|look up|look for|vendors?|competitors?|links|background on|gather|recommend|what (?:happened|are people)`),
+	words(DataAnalysis, 1.75, 0.75, `sql|query|dataset|data ?frame|csv|spreadsheet|pivot|aggregate\w*|correlat\w+|outliers?|median|averages?|percentiles?|histogram|charts?|plot|metrics?|rates?|revenue|churn|kpis?|per (?:country|region|month|week|day|customer|segment|user|product|endpoint)|how many|trends?|seasonal\w*|analy[sz]e|calculate|compute|the numbers`),
+	words(Documents, 1.75, 0.75, `extract\w*|transcribe|handwrit\w+|ocr|scanned|agreement|which of (?:these|the following)|receipts?|invoices?|contracts?|pdfs?|forms?|fill (?:in|out)|classify|categori[sz]e|category|tag|label|redact|clauses?|structured (?:data|output)|(?:pull|get) .{0,60} (?:out of|from)|attached (?:document|file)|json`),
+	words(Writing, 2, 1.5, `summari[sz]e|summary|proofread|rewrite|rephrase|paraphrase|translate|shorten|grammar|compose|draft|condense|rework|easier to read|subject lines?|stor(?:y|ies)|blog ?post|newsletter|release notes|cover letter|press release|speech|essay|headline|slogan|tone|wording|paragraph|sounds?|tl;?dr`),
+	orders(Writing, 1.5, 0, `(?:write|turn .{0,40} into) (?:a |an |the |me |us )?(?:\w+ )?(?:email|letter|post|article|report|story|text|reply|answer|description|poem)`),
+	words(Planning, 2, 1.5, `plans?|strategy|roadmap|milestones?|phases|approach|pros and cons|trade-?offs?|architect\w*|design (?:a|an|the)|schema|outline|break .{0,60} down|think (?:about|through)|lay out|risks|propos\w+|concept|(?:how|which .{0,40}|what .{0,40}) should (?:we|i)|prepare for|week by week|day by day|prove|proof|derive`),
+	orders(ToolAction, 1.75, 0, `create|send|book|schedule|cancel|refund|reset|move|approve|reject|assign|notify|restart|deploy|close|reopen|invite|order|pay|delete|archive|register|remind|mark|turn (?:on|off)|(?:give|grant|revoke) .{0,40} access|put .{0,40} calendar|add .{0,40} to the (?:ticket|calendar|crm|list)`),
+	words(ToolAction, 0.75, 0.25, `tickets?|meeting|calendar|orders?|password|customer|request|reminder|server|user`),
 }
 
+// question matches requests that ask instead of ordering something.
+var question = regexp.MustCompile(`(?i)^\W*(?:what|who|whom|whose|when|where|which|how|why|is|are|was|were|do|does|did|can|could|should|will|explain|tell me)\b|\?\s*$`)
+
 var structureSignals = []signal{
-	{CodeDebug, 2, regexp.MustCompile(`Traceback \(most recent call last\)|(?m)^\s+at [\w.$<>]+\(|panic: |error\[E\d+\]|FAILED|AssertionError|npm ERR!`)},
-	{CodeReview, 1, regexp.MustCompile(`(?m)^diff --git |^@@ -\d+`)},
-	{CodeEdit, 1, regexp.MustCompile("(?s)```\\w*\\n.*```")},
-	{DataAnalysis, 1.5, regexp.MustCompile(`(?i)\bselect\b.+\bfrom\b`)},
+	{CodeDebug, 2, 2, regexp.MustCompile(`Traceback \(most recent call last\)|(?m)^\s+at [\w.$<>]+\(|panic: |error\[E\d+\]|FAILED|AssertionError|npm ERR!`)},
+	{CodeReview, 1, 1, regexp.MustCompile(`(?m)^diff --git |^@@ -\d+`)},
+	{CodeEdit, 1, 1, regexp.MustCompile("(?s)```\\w*\\n.*```")},
+	{DataAnalysis, 1.5, 1.5, regexp.MustCompile(`(?i)\bselect\b.+\bfrom\b`)},
 }
 
 var toolSignals = []signal{
-	{CodeEdit, 1.5, regexp.MustCompile(`(?i)edit|write_?file|apply_?patch|str_?replace|create_?file|multi_?edit`)},
-	{CodeDebug, 0.5, regexp.MustCompile(`(?i)bash|shell|terminal|run_?(?:tests?|command)|execute`)},
-	{WebResearch, 1.5, regexp.MustCompile(`(?i)web|browse|search_?(?:web|internet)|fetch_?(?:url|page)|crawl`)},
-	{DataAnalysis, 1.5, regexp.MustCompile(`(?i)sql|query|dataframe|notebook|python|bigquery|warehouse`)},
-	{Documents, 1, regexp.MustCompile(`(?i)pdf|ocr|document|extract`)},
-	{ToolAction, 1, regexp.MustCompile(`(?i)create|update|send|delete|book|schedule|cancel|deploy|refund|approve`)},
+	{CodeEdit, 1.5, 1.5, regexp.MustCompile(`(?i)edit|write_?file|apply_?patch|str_?replace|create_?file`)},
+	{CodeDebug, 0.5, 0.5, regexp.MustCompile(`(?i)bash|shell|terminal|run_?(?:tests?|command)|execute|logs?$`)},
+	{WebResearch, 2, 2, regexp.MustCompile(`(?i)web|browse|search_?internet|fetch_?(?:url|page)|crawl`)},
+	{DataAnalysis, 2, 2, regexp.MustCompile(`(?i)sql|query|dataframe|notebook|python|bigquery|warehouse`)},
+	{Documents, 1.5, 1.5, regexp.MustCompile(`(?i)pdf|ocr|document|extract`)},
+	{ToolAction, 1.5, 1.5, regexp.MustCompile(`(?i)create|update|send|delete|book|schedule|cancel|deploy|refund|approve|reset|move|restart|post`)},
 }
+
+// A request is about code if it says so, contains some, or comes from an agent
+// that works on files.
+var (
+	codeWords = regexp.MustCompile("(?i)\\b(?:code|codebase|function|class|method|module|middleware|component|endpoint|rest api|repo(?:sitory)?|pull requests?|pr ?#?\\d+|merge request|diff|patch|commit|branch|git|scripts?|compil\\w+|unit tests?|test suite|tests|ci|deploy job|npm|pip|cargo|docker\\w*|python|javascript|typescript|golang|react|dependenc\\w+|deprecated|cli|http client|web ?page|website|app returns|button|service)\\b|```|^diff --git")
+	codeTools = regexp.MustCompile(`(?i)edit|write_?file|read_?file|apply_?patch|str_?replace|bash|shell|terminal|grep|run_?tests?|diff|git`)
+)
 
 var hardWords = regexp.MustCompile(`(?i)\b(?:architect\w*|entire|whole (?:repo|codebase|system)|end[- ]to[- ]end|concurren\w+|distributed|race condition|deadlock|security audit|prove|formal\w*|complex|comprehensive|multi[- ]?step|production[- ]ready|migrat\w+|optimi[sz]\w+)\b`)
 
@@ -118,22 +141,33 @@ func Classify(o Opening) Class {
 		c.Task, c.Declared = o.Declared, true
 		return c
 	}
+	code := codeWords.MatchString(user) || slices.ContainsFunc(o.Tools, codeTools.MatchString)
 	score := make(map[string]float64)
-	for _, s := range userSignals {
+	vote := func(s signal, times int) {
+		weight := s.weight
+		if code {
+			weight = s.code
+		}
 		// Repeated words count a little more, but never dominate.
+		score[s.task] += weight * (1 + 0.25*float64(times-1))
+	}
+	for _, s := range userSignals {
 		if n := len(s.pattern.FindAllStringIndex(user, 4)); n > 0 {
-			score[s.task] += s.weight * (1 + 0.25*float64(n-1))
+			vote(s, n)
 		}
 	}
 	for _, s := range structureSignals {
 		if s.pattern.MatchString(user) {
-			score[s.task] += s.weight
+			vote(s, 1)
 		}
 	}
 	for _, s := range toolSignals {
 		if slices.ContainsFunc(o.Tools, s.pattern.MatchString) {
-			score[s.task] += s.weight
+			vote(s, 1)
 		}
+	}
+	if question.MatchString(user) {
+		score[Question]++
 	}
 	if o.JSON {
 		score[Documents]++

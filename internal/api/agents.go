@@ -162,7 +162,7 @@ func sorted(rules *control.Snapshot) []*registry.Agent {
 
 func (a *API) inventory(r *request) ([]agentRow, []sprawl.Finding, error) {
 	rules := a.Rules.Now()
-	usage, err := report.Of(r.Context(), a.DB, rules, 30, "")
+	usage, err := a.usage(r.Context(), 30, "")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -212,7 +212,7 @@ func (a *API) agent(r *request) (any, error) {
 	if page.Sessions, err = session.List(ctx, a.DB, session.Filter{AgentID: agent.ID, Limit: 20}); err != nil {
 		return nil, err
 	}
-	if page.Report, err = report.Of(ctx, a.DB, a.Rules.Now(), 30, agent.ID); err != nil {
+	if page.Report, err = a.usage(ctx, 30, agent.ID); err != nil {
 		return nil, err
 	}
 	for _, f := range open {
