@@ -230,7 +230,7 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 	_, output := c.room(cmp.Or(current, first(options)), req.OutputLimit())
 	query.Tokens = expected(size, output, len(req.Tools) > 0)
 
-	move := c.reasonToMove(req, options, current, size, query)
+	move := c.reasonToMove(req, options, current, size, &query)
 	if move.reason == "" {
 		window, output := c.room(current, req.OutputLimit())
 		stay := &plan{target: current, view: st.View, since: st.Since}
@@ -255,9 +255,6 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 
 	candidates := move.to
 	slices.SortFunc(candidates, func(a, b *control.Deployment) int { return cmp.Compare(a.ID, b.ID) })
-	if move.mode != "" {
-		query.Mode = move.mode
-	}
 	for len(candidates) > 0 {
 		choice, d := c.choose(candidates, query)
 		if move.fallback != nil && d == move.fallback.target {
@@ -314,13 +311,13 @@ const newSession = "new"
 type move struct {
 	reason   string // empty: stay
 	to       []*control.Deployment
-	mode     string // overrides the mode that the client asked for
-	fresh    bool   // hand over the state of the task without the latest attempts
-	fallback *plan  // what to do when no candidate is better
+	fresh    bool  // hand over the state of the task without the latest attempts
+	fallback *plan // what to do when no candidate is better
 }
 
-// reasonToMove looks for a reason to choose a model for this request.
-func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deployment, current *control.Deployment, size int64, q router.Query) move {
+// reasonToMove looks for a reason to choose a model for this request. The
+// reason can change what the router is asked for.
+func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deployment, current *control.Deployment, size int64, q *router.Query) move {
 	s, st := c.session, &c.session.State.V
 	others := make([]*control.Deployment, 0, len(options))
 	for _, d := range options {
@@ -351,9 +348,12 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 		return move{} // the client insists on this model, or it has only just taken over
 	}
 	stay := &plan{target: current, view: st.View, since: st.Since}
-	if _, stuck := continuity.Stuck(req.Messages); stuck && !st.Escalated {
-		if better := c.better(others, current, q); len(better) > 0 {
-			return move{to: better, reason: router.ReasonEscalation, mode: router.PreferSkill, fresh: true}
+	if _, stuck := continuity.Stuck(req.Messages); stuck && st.Stuck == "" {
+		hard := *q
+		hard.Mode, hard.Complexity = router.PreferSkill, router.High // however easy the task looked at first
+		if better := c.better(others, current, hard); len(better) > 0 {
+			*q = hard
+			return move{to: better, reason: router.ReasonEscalation, fresh: true}
 		}
 	}
 	if time.Since(s.LastAt.Time) > c.Config.Routing.CacheLifetime && len(others) > 1 {
@@ -365,7 +365,8 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 			return d != current && !router.SwitchSaves(current.Price.V, d.Price.V, float64(size), 1500, 350, float64(s.Steps))
 		})
 		if len(cheaper) > 1 {
-			return move{to: cheaper, reason: router.ReasonBudget, mode: router.PreferCost, fallback: stay}
+			q.Mode = router.PreferCost
+			return move{to: cheaper, reason: router.ReasonBudget, fallback: stay}
 		}
 	}
 	return move{}
@@ -448,7 +449,7 @@ func (c *call) adopt(p *plan) {
 		st.Canary, st.Previous = canaryAnswers, s.DeploymentID
 		switch p.reason {
 		case router.ReasonEscalation:
-			st.Escalated, c.abandoned = true, s.ModelID
+			st.Stuck, c.abandoned = s.ModelID, s.ModelID
 		case router.ReasonRollback:
 			st.Canary, st.Previous = 0, ""
 		}

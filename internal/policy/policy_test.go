@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -104,6 +105,36 @@ func TestRulesOnArguments(t *testing.T) {
 		if got := set.CallTool(Agent{ID: "a"}, tool, Session{}, tc.args, false); got.Outcome != tc.want {
 			t.Errorf("%s: got %+v, want %s", name, got, tc.want)
 		}
+	}
+}
+
+// The example in the documentation must work with the default policy.
+func TestDocumentedRule(t *testing.T) {
+	page, err := os.ReadFile("../../docs/security.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(page), "```cedar")
+	example, _, found := strings.Cut(rest, "```")
+	if !found {
+		t.Fatal("the page has no example")
+	}
+	set := compile(t, Default+example)
+	tool := NewTool(Tool{Name: "shop__refund", Server: "shop", Effect: Write}, parseSchema(t, `{"type":"object","required":["amount"],"properties":{"amount":{"type":"number"}}}`))
+	if problems := set.Check([]*Tool{tool}); len(problems) > 0 {
+		t.Fatal(problems)
+	}
+	call := func(amount float64, approved bool) Decision {
+		return set.CallTool(Agent{ID: "a", Risk: "low"}, tool, Session{}, map[string]any{"amount": amount}, approved)
+	}
+	if d := call(500, false); d.Outcome != audit.Allow {
+		t.Errorf("a small refund: got %+v", d)
+	}
+	if d := call(500.5, false); d.Outcome != audit.NeedsApproval || d.Reason != "Refunds above 500 need a person." {
+		t.Errorf("a large refund: got %+v", d)
+	}
+	if d := call(500.5, true); d.Outcome != audit.Allow {
+		t.Errorf("a large refund that was approved: got %+v", d)
 	}
 }
 

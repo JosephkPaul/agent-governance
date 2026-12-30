@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"math"
 	"sync"
 
 	"github.com/JosephkPaul/agent-governance/internal/catalog"
@@ -58,29 +57,65 @@ func (a *Arms) Load(ctx context.Context) error {
 	return nil
 }
 
-// Observe adds an outcome between 0 and 1. The weight says how far the source
-// of the outcome can be trusted.
-func Observe(ctx context.Context, tx *store.Tx, task, model string, value, weight float64) error {
-	if _, err := tx.Exec(ctx, `UPDATE arms SET weight = weight * ?, total = total * ? WHERE task = ?`, discount, discount, task); err != nil {
+// Evidence is the outcome of a session.
+type Evidence struct {
+	Task, ModelID, Complexity string
+	Value                     float64 // how well it went, from 0 to 1
+	Trust                     float64 // how far the source of the outcome can be trusted
+}
+
+// level says how the tasks of one complexity differ from typical ones. A model
+// that solves typical tasks with probability m solves these with m^exponent:
+// nearly every model solves an easy task, and hard ones spread the models
+// further apart.
+type level struct{ exponent, shift float64 }
+
+func levelOf(complexity string) level {
+	switch complexity {
+	case Low:
+		return level{0.4, -0.21}
+	case High:
+		return level{1.6, 0.15}
+	}
+	return level{1, 0}
+}
+
+// weigh converts an outcome into evidence about typical tasks. Without that, a
+// model would look good because it gets the easy work. As evidence about m, a
+// success multiplies a beta distribution by m^exponent. A failure multiplies
+// it by 1-m^exponent, which is close to (1-m)*m^shift: with these shifts, the
+// estimate stays within 0.02 of rates between 0.2 and 1.
+func (e Evidence) weigh() (weight, total float64) {
+	l := levelOf(e.Complexity)
+	solved, failed := e.Trust*e.Value, e.Trust*(1-e.Value)
+	total = solved*l.exponent + failed*l.shift
+	return total + failed, total
+}
+
+// Observe adds an outcome.
+func Observe(ctx context.Context, tx *store.Tx, e Evidence) error {
+	if _, err := tx.Exec(ctx, `UPDATE arms SET weight = weight * ?, total = total * ? WHERE task = ?`, discount, discount, e.Task); err != nil {
 		return err
 	}
+	weight, total := e.weigh()
 	_, err := tx.Exec(ctx, `INSERT INTO arms (task, model_id, weight, total, updated_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (task, model_id) DO UPDATE SET weight = arms.weight + excluded.weight, total = arms.total + excluded.total, updated_at = excluded.updated_at`,
-		task, model, weight, weight*value, store.Now())
+		e.Task, e.ModelID, weight, total, store.Now())
 	return err
 }
 
-// Correct changes the evidence without letting older outcomes fade, to take
-// back an outcome that was reported by mistake.
-func Correct(ctx context.Context, tx *store.Tx, task, model string, weight, total float64) error {
-	_, err := tx.Exec(ctx, `UPDATE arms SET weight = CASE WHEN weight + ? > 0 THEN weight + ? ELSE 0 END, total = CASE WHEN total + ? > 0 THEN total + ? ELSE 0 END
-		WHERE task = ? AND model_id = ?`, weight, weight, total, total, task, model)
+// Correct changes how far an outcome counts that was added before. A negative
+// trust takes it back.
+func Correct(ctx context.Context, tx *store.Tx, e Evidence) error {
+	weight, total := e.weigh()
+	_, err := tx.Exec(ctx, `UPDATE arms SET weight = CASE WHEN weight + ? > 0 THEN weight + ? ELSE 0 END, total = CASE WHEN weight + ? > 0 THEN total + ? ELSE 0 END
+		WHERE task = ? AND model_id = ?`, weight, weight, weight, total, e.Task, e.ModelID)
 	return err
 }
 
 // Belief is what the platform expects of a model on a task type.
 type Belief struct {
-	Mean     float64 `json:"mean"`     // expected success rate
+	Mean     float64 `json:"mean"`     // expected success rate on typical tasks
 	Variance float64 `json:"variance"` // uncertainty of that rate
 	Evidence float64 `json:"evidence"` // weight of own outcomes behind it
 }
@@ -108,21 +143,8 @@ func (a *Arms) Belief(task, model string, prior catalog.Prior) Belief {
 	strength := max(prior.Weight, 1)
 	c := a.arms[armKey{task, model}]
 	return Belief{
-		Mean:     (strength*mean + c.Total) / (strength + c.Weight),
+		Mean:     min(max((strength*mean+c.Total)/(strength+c.Weight), 0.01), 0.99),
 		Variance: outcomeVariance / (strength + c.Weight),
 		Evidence: c.Weight,
 	}
-}
-
-// difficulty turns the success rate on typical tasks into one for easier or
-// harder tasks: nearly every model solves an easy task, and hard tasks spread
-// the models further apart.
-func difficulty(mean float64, complexity string) float64 {
-	switch complexity {
-	case Low:
-		return math.Pow(mean, 0.4)
-	case High:
-		return math.Pow(mean, 1.6)
-	}
-	return mean
 }

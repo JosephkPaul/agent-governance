@@ -79,13 +79,17 @@ func TestDemo(t *testing.T) {
 			}
 			limit, stop := context.WithTimeout(ctx, patience)
 			defer stop()
-			if err := w.work(limit, j); err != nil && !waits {
+			if err := w.work(limit, j, hard); err != nil && !waits {
 				t.Errorf("%s: %v", j.agent, err)
 				return
 			}
 			list, err := session.List(ctx, a.DB, session.Filter{AgentID: w.slugs[j.agent], Task: j.task, Limit: 1})
 			if err != nil || len(list) == 0 || time.Since(list[0].LastAt.Time) > time.Minute {
 				t.Errorf("%s: the work was not recognised as %s: %+v, %v", j.agent, j.task, list, err)
+				return
+			}
+			if s := list[0]; j.broken && (s.Switches == 0 || s.Outcome != 1) {
+				t.Errorf("%s: no other model took over and solved the task: %+v", j.agent, s)
 			}
 		})
 	}

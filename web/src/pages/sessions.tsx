@@ -136,7 +136,7 @@ export function SessionDetail({ id }: { id: string }) {
                   ['Result', <Result key="r" session={s} />],
                   ['Model', shortModel(s.model_id)],
                   ['Steps', `${count(s.steps)}${s.errors ? `, ${s.errors} failed` : ''}`],
-                  ['Cost', `${money(s.cost_usd)}${s.saved_usd > 0 ? `, ${money(s.saved_usd)} saved` : ''}`],
+                  ['Cost', `${money(s.cost_usd)}${s.saved_usd >= 0.01 ? `, ${money(s.saved_usd)} saved` : ''}`],
                   ['Tokens read', `${count(s.tokens_in)}, ${percent(s.tokens_in ? s.tokens_cached / s.tokens_in : 0)} from the cache`],
                   ['Tokens written', count(s.tokens_out)],
                   [
@@ -163,17 +163,19 @@ export function SessionDetail({ id }: { id: string }) {
                 <Card title="Results">
                   {s.outcomes.length === 0 && <p className="quiet">Nobody has said yet whether the work was done.</p>}
                   <ul className="list">
-                    {s.outcomes.map((o) => (
-                      <li key={o.id}>
-                        <strong>
-                          {percent(o.value)} by {person(o.source)}
-                        </strong>
-                        <small>
-                          {tiers[o.tier] ?? o.tier}, {shortModel(o.model_id)}, {ago(o.at)}
-                        </small>
-                        {o.note && <p>{o.note}</p>}
-                      </li>
-                    ))}
+                    {s.outcomes.map((o) => {
+                      const stuck = o.source.startsWith('escalation:')
+                      return (
+                        <li key={o.id}>
+                          <strong>{stuck ? `${shortModel(o.model_id)} was stuck` : `${percent(o.value)} by ${person(o.source)}`}</strong>
+                          <small>{[tiers[o.tier] ?? o.tier, !stuck && shortModel(o.model_id), ago(o.at)].filter(Boolean).join(', ')}</small>
+                          {o.note && <p>{o.note}</p>}
+                          {o.taken_over && (
+                            <p className="quiet">This does not count in the comparison of models, because another model was stuck here.</p>
+                          )}
+                        </li>
+                      )
+                    })}
                   </ul>
                   <Rate id={s.id} onChange={state.reload} />
                 </Card>

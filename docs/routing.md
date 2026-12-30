@@ -41,7 +41,7 @@ Every answer says what happened, in the headers `X-Agentgov-Model`, `X-Agentgov-
 **3. How likely each model is to succeed.** Two sources are combined:
 
 - *Published results.* The catalogue holds benchmark scores of open models. Every model publishes a different set of benchmarks, so the scores cannot be compared directly. The platform separates how hard each benchmark is from how able each model is, and groups benchmarks by the skill they measure: coding, agentic work, reasoning, and general knowledge. Models without results get a cautious guess from their release date and price, and very small models a lower one.
-- *Your own results.* Every [reported outcome](#report-outcomes) counts for the model that finished the session. Published results are worth 20 outcomes and a guess is worth 5, so your own evidence soon decides. Old outcomes fade: after about 230 newer ones, an outcome counts half.
+- *Your own results.* Every [reported outcome](#report-outcomes) counts for the model that finished the session. If that model had to take over from one that was stuck, the task counts as a failure of the first model instead. Solving a hard task counts more than solving an easy one, and failing at an easy one counts more than failing at a hard one, so a model does not look good just because it gets the easy work. Published results are worth 20 outcomes and a guess is worth 5, so your own evidence soon decides. Old outcomes fade: after about 230 newer ones, an outcome counts half.
 
 **4. What it costs.** The expected cost of the whole session is compared on a logarithmic scale: ten times the price of the cheapest candidate costs 0.15 of utility at the default weight, and a hundred times costs 0.3. When a budget gets close to its limit, price counts more. Waiting time counts a little, and so does a model that its server has to load first.
 
@@ -76,7 +76,8 @@ The weights follow published findings: checks that do not depend on opinion are 
 The page *Routing* compares models per kind of task over 7 to 90 days. It shows the success rate with its 95 % interval, the cost per solved task (failures included), and advice in plain words, such as "does as well as … and costs 60 % less per solved task". The comparison
 
 - needs at least 30 checked outcomes per model before it says anything,
-- corrects for difficulty, so that a model that gets only the hard work does not look worse than it is, and
+- corrects for difficulty, so that a model that gets only the hard work does not look worse than it is,
+- leaves out sessions that a model took over from another one that was stuck, because only hard work is handed over like that, and
 - uses intervals that stay valid when somebody looks at them every day.
 
 ## When a running task changes its model
@@ -86,7 +87,7 @@ A move costs the prompt cache and always carries some risk, so a session stays w
 | Reason | What happens |
 |---|---|
 | `failover` | The server does not answer. Another server or model takes the same request, and the agent does not notice. |
-| `escalation` | The model is stuck: it ran into the same failure three times within its last six steps. A clearly stronger model takes over, once per session. |
+| `escalation` | The model is stuck: it ran into the same failure three times within its last six steps. The router now treats the task as hard, however easy it looked at first, and a clearly stronger model takes over, once per session. |
 | `context_overflow` | The conversation no longer fits. It is shortened, or moves to a model with a larger window. |
 | `idle_session` | The prompt cache has expired, so a better model costs nothing extra. |
 | `budget_pressure` | The budget is more than half used, and a cheaper model saves more over the rest of the session than the move costs. |
@@ -133,7 +134,7 @@ The catalogue of open models comes from [models.dev](https://models.dev) (MIT li
 
 - A model with an open source licence is offered for approval. Licences that restrict use are labelled, and the default rules refuse them.
 - When a newer model of the same family has better expected results, the page *Models* suggests the upgrade.
-- A model that appears on a server starts *on trial*. It gets a small share of the sessions named above until it has 20 outcomes. Somebody then approves or blocks it.
+- A model that appears on a server starts *on trial*. It gets a small share of the sessions named above until it has about 20 outcomes. Somebody then approves or blocks it.
 
 A model that you trained yourself is added on the page *Models* with its licence and context window.
 

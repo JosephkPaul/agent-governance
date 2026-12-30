@@ -131,7 +131,7 @@ func (r *Router) Score(q Query, candidates []Candidate) []Score {
 		if !c.Loaded {
 			wait += 0.5
 		}
-		success := difficulty(b.Mean, q.Complexity)
+		success := math.Pow(b.Mean, levelOf(q.Complexity).exponent)
 		scores[i] = Score{
 			DeploymentID: c.DeploymentID, ModelID: c.ModelID, Trial: c.Trial,
 			Success: success, Evidence: b.Evidence, CostUSD: cost, variance: b.Variance,

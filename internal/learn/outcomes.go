@@ -48,11 +48,17 @@ type Outcome struct {
 	CostUSD    float64    `db:"cost_usd" json:"cost_usd"`
 	Steps      int64      `db:"steps" json:"steps"`
 	DurationMS int64      `db:"duration_ms" json:"duration_ms"`
-	Note       string     `db:"note" json:"note"`
+	// TakenOver means that another model got stuck in the session before. Only
+	// hard work is handed over like that, so such an outcome says nothing
+	// about how the model compares with others.
+	TakenOver bool   `db:"taken_over" json:"taken_over"`
+	Note      string `db:"note" json:"note"`
 }
 
 // Report stores the outcome of a session. A second report from the same source
-// replaces the first one. Credit goes to the model that finished the session.
+// replaces the first one. It counts for the model that finished the session,
+// unless that one had to take over from a model that got stuck: then the task
+// is a failure of the first model, however well the second one did.
 func Report(ctx context.Context, tx *store.Tx, s *session.Session, tier, source string, value float64, note string) error {
 	if trust[tier] == 0 {
 		return fmt.Errorf("%w: the tier must be verified, delayed, human, judge, or behaviour", ErrInvalid)
@@ -69,24 +75,54 @@ func Report(ctx context.Context, tx *store.Tx, s *session.Session, tier, source 
 	if trust[tier] < trust[s.OutcomeTier] {
 		return nil
 	}
+	if stuck := s.State.V.Stuck; stuck != "" && stuck != s.ModelID {
+		if err := confirm(ctx, tx, s.ID, stuck, tier); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(ctx, `UPDATE sessions SET outcome = ?, outcome_tier = ? WHERE id = ?`, value, tier, s.ID)
 	return err
 }
 
+const escalation = "escalation:"
+
 // Abandoned records that a model got stuck and another one had to take over.
 func Abandoned(ctx context.Context, tx *store.Tx, s *session.Session, modelID, note string) error {
-	return record(ctx, tx, s, modelID, Behaviour, "escalation:"+modelID, 0, note)
+	return record(ctx, tx, s, modelID, Behaviour, escalation+modelID, 0, note)
+}
+
+// confirm gives the failure of a model that got stuck the weight of the
+// outcome of the session. If it kept the weight of a mere sign, a model would
+// look the better the more of its hard work is taken away from it.
+func confirm(ctx context.Context, tx *store.Tx, sessionID, modelID, tier string) error {
+	failed, err := find(ctx, tx, sessionID, escalation+modelID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && trust[tier] <= trust[failed.Tier] {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := router.Correct(ctx, tx, failed.evidence(trust[tier]-trust[failed.Tier])); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE outcomes SET tier = ? WHERE id = ?`, tier, failed.ID)
+	return err
+}
+
+func find(ctx context.Context, tx *store.Tx, sessionID, source string) (Outcome, error) {
+	return store.Get[Outcome](ctx, tx, `SELECT `+store.Columns[Outcome]()+` FROM outcomes WHERE session_id = ? AND source = ?`, sessionID, source)
 }
 
 func record(ctx context.Context, tx *store.Tx, s *session.Session, modelID, tier, source string, value float64, note string) error {
 	if modelID == "" {
 		return fmt.Errorf("%w: the session has not used a model yet", ErrInvalid)
 	}
-	old, err := store.Get[Outcome](ctx, tx, `SELECT `+store.Columns[Outcome]()+` FROM outcomes WHERE session_id = ? AND source = ?`, s.ID, source)
+	old, err := find(ctx, tx, s.ID, source)
 	switch {
+	case err == nil && old.TakenOver:
 	case err == nil:
 		// Take the earlier report back before the new one counts.
-		if err := router.Correct(ctx, tx, old.Task, old.ModelID, -trust[old.Tier], -trust[old.Tier]*old.Value); err != nil {
+		if err := router.Correct(ctx, tx, old.evidence(-trust[old.Tier])); err != nil {
 			return err
 		}
 	case errors.Is(err, store.ErrNotFound):
@@ -96,12 +132,17 @@ func record(ctx context.Context, tx *store.Tx, s *session.Session, modelID, tier
 	}
 	o := Outcome{
 		ID: old.ID, At: store.Now(), SessionID: s.ID, AgentID: s.AgentID, Task: s.Task, Complexity: s.Complexity, ModelID: modelID, Tier: tier, Source: source,
-		Value: value, Propensity: s.State.V.Chosen, CostUSD: s.CostUSD, Steps: s.Steps, DurationMS: s.LastAt.Sub(s.StartedAt.Time).Milliseconds(), Note: note,
+		Value: value, Propensity: s.State.V.Chosen, CostUSD: s.CostUSD, Steps: s.Steps, DurationMS: s.LastAt.Sub(s.StartedAt.Time).Milliseconds(),
+		TakenOver: s.State.V.Stuck != "" && s.State.V.Stuck != modelID, Note: note,
 	}
-	if err := store.Upsert(ctx, tx, "outcomes", "session_id, source", o); err != nil {
+	if err := store.Upsert(ctx, tx, "outcomes", "session_id, source", o); err != nil || o.TakenOver {
 		return err
 	}
-	return router.Observe(ctx, tx, o.Task, o.ModelID, value, trust[tier])
+	return router.Observe(ctx, tx, o.evidence(trust[tier]))
+}
+
+func (o *Outcome) evidence(trust float64) router.Evidence {
+	return router.Evidence{Task: o.Task, ModelID: o.ModelID, Complexity: o.Complexity, Value: o.Value, Trust: trust}
 }
 
 // quiet is how long a session must be idle before its course is judged.

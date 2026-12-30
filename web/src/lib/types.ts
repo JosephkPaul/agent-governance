@@ -253,7 +253,16 @@ export interface Decision {
 export interface SessionPage extends Session {
   spans: Span[]
   decisions: Decision[]
-  outcomes: { id: string; at: string; model_id: string; tier: string; source: string; value: number; note: string }[]
+  outcomes: {
+    id: string
+    at: string
+    model_id: string
+    tier: string
+    source: string
+    value: number
+    taken_over: boolean
+    note: string
+  }[]
 }
 
 export type Lifecycle = 'available' | 'trial' | 'approved' | 'deprecated' | 'blocked'

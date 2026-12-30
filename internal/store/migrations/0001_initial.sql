@@ -321,6 +321,7 @@ CREATE TABLE outcomes (
   cost_usd   DOUBLE PRECISION NOT NULL,
   steps      BIGINT NOT NULL,
   duration_ms BIGINT NOT NULL,
+  taken_over BOOLEAN NOT NULL,
   note       TEXT NOT NULL,
   UNIQUE (session_id, source)
 );

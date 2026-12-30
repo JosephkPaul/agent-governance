@@ -9,7 +9,8 @@
     "lint": "biome check src e2e",
     "format": "biome check --write src e2e",
     "e2e": "node e2e/pages.mjs",
-    "e2e:flows": "node e2e/flows.mjs"
+    "e2e:flows": "node e2e/flows.mjs",
+    "pictures": "node e2e/pictures.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

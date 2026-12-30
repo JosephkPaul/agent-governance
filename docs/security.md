@@ -80,7 +80,7 @@ when { context.input.amount.greaterThan(decimal("500.0")) }
 unless { context.approved };
 ```
 
-The page *Rules* checks the text while you write, against the real tools and their arguments. Before new rules take effect, it shows which of the current permissions would change. From a pipeline:
+The page *Policy* checks the text while you write, against the real tools and their arguments. Before new rules take effect, it shows which of the current permissions would change. From a pipeline:
 
 ```sh
 export AGENTGOV_TOKEN=agu_…

@@ -243,6 +243,17 @@ var quality = map[string]struct {
 	"alibaba/qwen3-coder-30b-a3b-instruct": {catalog.Deprecated, "Replaced by Qwen3.6 27B.", nil},
 }
 
+// idOf returns the ID in the catalogue of a model that a server offers.
+func idOf(served string) string {
+	_, name, _ := strings.Cut(strings.ToLower(served), "/")
+	for id := range quality {
+		if strings.HasSuffix(id, "/"+name) {
+			return id
+		}
+	}
+	return ""
+}
+
 // today returns the start of the current day in UTC.
 func today() time.Time { return time.Now().UTC().Truncate(24 * time.Hour) }
 

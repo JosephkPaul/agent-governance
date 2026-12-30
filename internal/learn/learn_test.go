@@ -89,6 +89,45 @@ func TestReportsTeachTheRouter(t *testing.T) {
 	})
 }
 
+// A model must not look good because its hard work is taken away from it, and
+// the one that takes over must not look bad because it gets nothing else.
+func TestStuckModelHasFailed(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		untouched := evidence(t, db, "a/strong")
+		for _, solved := range []float64{1, 0, 1, 0} {
+			s := start(t, db, "a/weak", "")
+			err := db.Tx(t.Context(), func(tx *store.Tx) error {
+				if err := Abandoned(t.Context(), tx, s, "a/weak", "stuck"); err != nil {
+					return err
+				}
+				s.ModelID, s.State.V.Stuck = "a/strong", "a/weak"
+				return session.Record(t.Context(), tx, s, session.Delta{Steps: 1, Switches: 1})
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tier := range []string{Human, Verified, Verified, Judge} {
+				if err := report(t, db, s, tier, "from "+tier, solved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if s.Outcome != solved || s.OutcomeTier != Verified {
+				t.Errorf("the session has the outcome %v from %q", s.Outcome, s.OutcomeTier)
+			}
+		}
+		if weak := evidence(t, db, "a/weak"); weak.Evidence < 3.9 || weak.Evidence > 4 || weak.Mean >= untouched.Mean {
+			t.Errorf("four failures count as %+v", weak)
+		}
+		if strong := evidence(t, db, "a/strong"); strong != untouched {
+			t.Errorf("work that was taken over changed the belief from %+v to %+v", untouched, strong)
+		}
+		a, err := Analyse(t.Context(), db, router.NewArms(db), nil, 30)
+		if err != nil || len(a.Cells) != 1 || a.Cells[0].ModelID != "a/weak" || a.Cells[0].Sessions != 4 || a.Cells[0].Success != 0 {
+			t.Errorf("got %+v, %v", a.Cells, err)
+		}
+	})
+}
+
 func TestBehaviour(t *testing.T) {
 	db := storetest.Open(t)
 	passed, failed, unknown := start(t, db, "a/m", session.Passed), start(t, db, "a/m", session.Failed), start(t, db, "a/m", "")

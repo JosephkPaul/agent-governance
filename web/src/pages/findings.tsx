@@ -74,7 +74,7 @@ export function Findings() {
   return (
     <Page
       title="Findings"
-      lead="Signs of agent sprawl, wasted money, and risk. The platform looks for them every hour."
+      lead="Signs of agent sprawl, wasted money, and risk. The platform looks for them every five minutes."
       actions={
         can('operator') && (
           <Button disabled={busy} onClick={() => run(() => post('/findings/check').then(reload))}>

@@ -184,7 +184,7 @@ func TestLearnsAndAdapts(t *testing.T) {
 				if rng.Float64() < truth[picks[j]] {
 					outcome = 1
 				}
-				if err := Observe(t.Context(), tx, CodeEdit, picks[j], outcome, 1); err != nil {
+				if err := Observe(t.Context(), tx, Evidence{CodeEdit, picks[j], Medium, outcome, 1}); err != nil {
 					return err
 				}
 			}
@@ -208,6 +208,42 @@ func TestLearnsAndAdapts(t *testing.T) {
 	t.Log(summary)
 }
 
+// Models that get easy work and models that get hard work must end up with the
+// success rate that they would have on typical work.
+func TestEvidenceIsComparable(t *testing.T) {
+	db := storetest.Open(t)
+	arms := NewArms(db)
+	rates := []float64{0.3, 0.6, 0.9}
+	name := func(rate float64, complexity string) string { return fmt.Sprintf("%v on %s tasks", rate, complexity) }
+	err := db.Tx(t.Context(), func(tx *store.Tx) error {
+		for _, rate := range rates {
+			for _, complexity := range []string{Low, Medium, High} {
+				solved := math.Pow(rate, levelOf(complexity).exponent)
+				for range 400 {
+					if err := Observe(t.Context(), tx, Evidence{CodeEdit, name(rate, complexity), complexity, solved, 1}); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := arms.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, rate := range rates {
+		for _, complexity := range []string{Low, Medium, High} {
+			// The prior says the same as the truth, so that only the evidence can move the belief.
+			if b := arms.Belief(CodeEdit, name(rate, complexity), candidate("m", rate, 1).Prior); math.Abs(b.Mean-rate) > 0.02 {
+				t.Errorf("%s: got %.3f", name(rate, complexity), b.Mean)
+			}
+		}
+	}
+}
+
 func TestBeliefPoolsAcrossTasks(t *testing.T) {
 	db := storetest.Open(t)
 	arms := NewArms(db)
@@ -215,7 +251,7 @@ func TestBeliefPoolsAcrossTasks(t *testing.T) {
 	before := arms.Belief(CodeDebug, "m", prior)
 	err := db.Tx(t.Context(), func(tx *store.Tx) error {
 		for range 40 {
-			if err := Observe(t.Context(), tx, CodeEdit, "m", 0, 1); err != nil {
+			if err := Observe(t.Context(), tx, Evidence{CodeEdit, "m", Medium, 0, 1}); err != nil {
 				return err
 			}
 		}

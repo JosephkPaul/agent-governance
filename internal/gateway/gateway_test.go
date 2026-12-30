@@ -109,6 +109,7 @@ func newModels(t *testing.T, names ...string) *models {
 // platform is a complete gateway for tests.
 type platform struct {
 	*controltest.Kit
+	arms  *router.Arms
 	url   string
 	key   string
 	agent registry.Agent
@@ -134,11 +135,11 @@ func newPlatform(t *testing.T, db *store.DB, change func(*config.Config), server
 	for _, c := range cards {
 		k.Check(k.Catalog.Decide(t.Context(), "test", c.ID, catalog.Approved, ""))
 	}
-	p := &platform{Kit: k}
+	p := &platform{Kit: k, arms: router.NewArms(db)}
 	p.agent, p.key = k.Agent("tester")
 	g := New(Services{
 		Config: cfg, DB: db, Keys: k.Keys, Rules: k.Rules, Gate: access.New(k.Rules, k.Keys, k.Tokens, cfg.Limits, k.Audit, k.Logger), Audit: k.Audit, Pool: backend.NewPool(),
-		Arms: router.NewArms(db), Estimator: tokens.NewEstimator(), Tokens: k.Tokens, People: k.People, Metrics: metrics.New(), Log: k.Logger,
+		Arms: p.arms, Estimator: tokens.NewEstimator(), Tokens: k.Tokens, People: k.People, Metrics: metrics.New(), Log: k.Logger,
 	})
 	mux := http.NewServeMux()
 	g.Register(mux)
@@ -430,6 +431,9 @@ func TestStuckSessionMovesToStrongerModelAndBack(t *testing.T) {
 	if err != nil || len(outcomes) != 1 || outcomes[0].ModelID != "lab/small" || outcomes[0].Value != 0 {
 		t.Errorf("the model that got stuck must be remembered, got %+v, %v", outcomes, err)
 	}
+	if s.State.V.Stuck != "lab/small" {
+		t.Errorf("the session names %q as the model that got stuck", s.State.V.Stuck)
+	}
 
 	// The new model calls a tool that does not exist, so the next request
 	// goes back.
@@ -692,6 +696,28 @@ func TestOutcomeAndState(t *testing.T) {
 	if status, _ := read(stranger, "other"); status != 404 {
 		t.Errorf("got %d", status)
 	}
+}
+
+// Agents report how their tasks went, and later tasks go to the model that
+// does them best.
+func TestReportedResultsChangeTheChoice(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		m := newModels(t, "lab/small", "lab/large")
+		p := newPlatform(t, db, func(c *config.Config) { c.Routing.Explore, c.Routing.CostWeight = 0, 0.6 }, m)
+		var choices strings.Builder
+		for i := range 30 {
+			resp, _ := p.chat(200, fmt.Sprintf(`{"model":"auto:code_review","messages":[{"role":"user","content":"Review pull request %d."}]}`, i))
+			model := strings.TrimPrefix(resp.Header.Get("X-Agentgov-Model"), "lab/")
+			choices.WriteByte(model[0])
+			if resp, body := p.post("/v1/outcomes", fmt.Sprintf(`{"session":%q,"passed":%t,"source":"ci"}`, resp.Header.Get("X-Agentgov-Session"), model == "large")); resp.StatusCode != 200 {
+				t.Fatalf("got %d %s", resp.StatusCode, body)
+			}
+			p.Check(p.arms.Load(t.Context()))
+		}
+		if s := choices.String(); s[0] != 's' || s[20:] != strings.Repeat("l", 10) {
+			t.Errorf("the choices were %s, want the cheap model first and the able one in the end", s)
+		}
+	})
 }
 
 func TestTracesFromCollector(t *testing.T) {

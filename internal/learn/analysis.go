@@ -84,7 +84,7 @@ func Analyse(ctx context.Context, db *store.DB, arms *router.Arms, priors map[st
 	// that a session is not counted twice.
 	rows, err := store.Select[group](ctx, db, `
 		SELECT task, model_id, complexity, tier = 'behaviour' AS behaviour, COUNT(*) AS n, SUM(value) AS solved, SUM(cost_usd) AS cost, SUM(steps) AS steps, SUM(duration_ms) AS duration
-		FROM outcomes o WHERE at > ? AND NOT EXISTS (
+		FROM outcomes o WHERE at > ? AND NOT taken_over AND NOT EXISTS (
 			SELECT 1 FROM outcomes b WHERE b.session_id = o.session_id AND b.model_id = o.model_id AND b.id <> o.id
 			AND (`+rankSQL("b")+` > `+rankSQL("o")+` OR (`+rankSQL("b")+` = `+rankSQL("o")+` AND b.id > o.id)))
 		GROUP BY task, model_id, complexity, tier = 'behaviour'`, store.At(time.Now().AddDate(0, 0, -days)))

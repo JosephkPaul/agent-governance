@@ -6,8 +6,10 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/JosephkPaul/agent-governance/internal/budget"
@@ -28,51 +30,88 @@ type job struct {
 	prompt      string
 	steps       []step
 	answer      string
+	broken      bool // the tests fail until a model finds the cause
 }
 
 type step struct{ say, tool, args string }
 
 // runOf is one run of a job.
 type runOf struct {
-	job    *job
-	number int
+	job        *job
+	number     int
+	difficulty float64 // a model manages the run when its quality is higher
+	taken      atomic.Int64
 }
+
+// next returns what a model does now. One that does not find the cause of a
+// broken build tries one thing after the other.
+func (r *runOf) next(model string, broken bool) (step, bool) {
+	at := int(r.taken.Add(1)) - 1
+	if at < len(r.job.steps) {
+		return r.job.steps[at], true
+	}
+	switch at -= len(r.job.steps); {
+	case at%2 == 1:
+		return runTests, true
+	case !broken:
+		return step{}, false
+	case r.difficulty < quality[idOf(model)].success[r.job.task]:
+		return repair, true
+	default:
+		return wrongRepairs[at/2%len(wrongRepairs)], true
+	}
+}
+
+const cure = "if customer.Plan == nil { return nil, ErrNoPlan }"
+
+var (
+	runTests     = step{"", "repository__run_tests", `{"id":%d}`}
+	repair       = step{"The customer exists, but its plan is nil. I return early in that case.", "repository__push_commit", `{"id":%d,"text":"` + cure + `"}`}
+	wrongRepairs = []step{
+		{"The customer may be missing. I add a check for that.", "repository__push_commit", `{"id":%d,"text":"if customer == nil { return nil, ErrNoCustomer }"}`},
+		{"Then the invoice may have no lines. I add a check for that.", "repository__push_commit", `{"id":%d,"text":"if len(lines) == 0 { return empty, nil }"}`},
+	}
+)
 
 var jobs = []job{
 	{"Support triage", router.ToolAction, 14, "Ticket %d came in: the customer cannot sign in after the last update. Find related tickets, look the customer up, and add a first answer to the ticket.", []step{
 		{"I will look for similar tickets first.", "helpdesk__search_tickets", `{"query":"sign in after update"}`},
 		{"", "crm__get_customer", `{"id":%d}`},
 		{"Now I add the answer.", "helpdesk__update_ticket", `{"id":%d,"text":"This is a known problem of the last update. Please clear the cache and sign in again."}`},
-	}, "I added a first answer to ticket %d and linked two related tickets."},
+	}, "I added a first answer to ticket %d and linked two related tickets.", false},
 	{"Code reviewer", router.CodeReview, 9, "Review pull request %d. Look for bugs, missing tests, and unclear names.", []step{
 		{"", "repository__get_diff", `{"id":%d}`}, {"The change looks small. I will run the tests.", "repository__run_tests", `{"id":%d}`},
-	}, "Pull request %d is fine except for one thing: ErrNoPlan needs a test."},
-	{"Code reviewer", router.CodeDebug, 5, "The build of pull request %d fails with a nil pointer panic in the test suite. Find the cause and propose a fix.", []step{
-		{"", "repository__run_tests", `{"id":%d}`}, {"", "repository__get_diff", `{"id":%d}`}, {"", "repository__run_tests", `{"id":%d,"query":"billing"}`},
-	}, "The plan of a customer can be nil. The fix is an early return in invoice.go."},
+	}, "Pull request %d is fine except for one thing: a customer without a plan needs a test.", false},
+	{"Code reviewer", router.CodeDebug, 5, "The build of pull request %d fails with a nil pointer panic in the test suite. Find the cause and fix the bug. Do not change the tests.", []step{
+		{"", "repository__get_diff", `{"id":%d}`}, runTests,
+	}, "The build of pull request %d is repaired. The plan of a customer could be nil, and invoice.go did not expect that.", true},
 	{"Invoice reader", router.Documents, 7, "Read invoice %d, extract the supplier, the amount, and the due date from the document, and post it to the ledger.", []step{
 		{"", "ledger__find_invoice", `{"id":%d}`}, {"", "ledger__post_entry", `{"id":%d,"account":"4930","amount":124000}`},
-	}, "Invoice %d was read and posted."},
+	}, "Invoice %d was read and posted.", false},
 	{"Market researcher", router.WebResearch, 5, "Research on the web what competitors announced this week, compare the sources, and summarise the news. This is report %d.", []step{
 		{"", "web__search", `{"query":"agent platform announcement"}`}, {"", "web__fetch", `{"query":"https://vendor-a.example/news"}`}, {"", "web__fetch", `{"query":"https://vendor-b.example/prices"}`},
-	}, "Vendor A starts an agent suite in March. Vendor B cut prices by 20 %."},
+	}, "Vendor A starts an agent suite in March. Vendor B cut prices by 20 %.", false},
 	{"Data analyst", router.DataAnalysis, 6, "Analyse the churn by customer segment for week %d with SQL and explain the largest change in the data.", []step{
 		{"", "warehouse__query", `{"query":"select segment, churn from weekly where week = %d"}`}, {"", "warehouse__query", `{"query":"select segment, churn from weekly where week = %d - 1"}`},
-	}, "Churn in the starter segment rose from 3.1 % to 4.2 %."},
+	}, "Churn in the starter segment rose from 3.1 % to 4.2 %.", false},
 	{"Release notes writer", router.Writing, 4, "Write the release notes for version 2.%d in a friendly tone. Changes: faster search, new export, fewer sign-in problems.", nil,
-		"Version 2.%d is here. Search is faster, exports are new, and signing in works more reliably."},
+		"Version 2.%d is here. Search is faster, exports are new, and signing in works more reliably.", false},
 }
 
 func fill(text string, n int) string { return strings.ReplaceAll(text, "%d", strconv.Itoa(n)) }
 
 func jsonValue(s string) jsontext.Value { return jsontext.Value(s) }
 
-// keepBusy lets the agents work until the context ends.
+// hard is the difficulty of a run that only the best model manages.
+const hard = .85
+
+// keepBusy lets the agents work until the context ends. It begins with hard
+// runs, so that a model that gets stuck and is replaced can be seen at once.
 func (w *world) keepBusy(ctx context.Context) {
 	for i := range jobs {
 		go func() {
-			for ctx.Err() == nil {
-				if err := w.work(ctx, &jobs[i]); err != nil && ctx.Err() == nil {
+			for difficulty := hard; ctx.Err() == nil; difficulty = rand.Float64() {
+				if err := w.work(ctx, &jobs[i], difficulty); err != nil && ctx.Err() == nil {
 					w.app.Log.Debug("a demo agent could not finish its task", "agent", jobs[i].agent, "error", err)
 				}
 				select {
@@ -86,28 +125,22 @@ func (w *world) keepBusy(ctx context.Context) {
 
 // work does a job once, the way an agent program would: it asks the model,
 // calls the tools the model wants, and reports how it went.
-func (w *world) work(ctx context.Context, j *job) error {
+func (w *world) work(ctx context.Context, j *job, difficulty float64) error {
 	n := 1000 + rand.IntN(9000)
 	if j.agent == "Invoice reader" {
 		n = 7001 + rand.IntN(4) // few different ones, because each waits for an approval
 	}
+	run := &runOf{job: j, number: n, difficulty: difficulty}
 	first := fill(j.prompt, n)
-	w.scripts.Store(first, &runOf{j, n})
+	w.runs.Store(first, run)
+	defer w.runs.Delete(first)
+	if j.broken {
+		w.broken.Store(n, true)
+		defer w.broken.Delete(n)
+	}
 	name := fmt.Sprintf("%s-%d-%d", slugOf(j.agent), n, time.Now().Unix())
 	conversation := []message{{Role: "system", Content: "You are the agent " + j.agent + ". Work step by step and use the tools you have."}, {Role: "user", Content: first}}
-	var offered []map[string]any
-	for _, s := range toolServers {
-		for _, d := range s.tools {
-			for _, step := range j.steps {
-				if step.tool == s.name+"__"+d.name && len(offered) < 8 {
-					offered = append(offered, map[string]any{"type": "function", "function": map[string]any{
-						"name": step.tool, "description": d.description, "parameters": map[string]any{"type": "object"},
-					}})
-					break
-				}
-			}
-		}
-	}
+	offered := j.offer()
 	for range 12 {
 		request := map[string]any{"model": "auto", "messages": conversation}
 		if len(offered) > 0 {
@@ -132,7 +165,7 @@ func (w *world) work(ctx context.Context, j *job) error {
 		answer := out.Choices[0].Message
 		conversation = append(conversation, answer)
 		if len(answer.ToolCalls) == 0 {
-			return w.report(ctx, j, name)
+			break
 		}
 		for _, call := range answer.ToolCalls {
 			result, err := w.tool(ctx, j.agent, name, call)
@@ -142,21 +175,46 @@ func (w *world) work(ctx context.Context, j *job) error {
 			conversation = append(conversation, message{Role: "tool", ToolCallID: call.ID, Content: result})
 		}
 	}
-	return nil
+	return w.report(ctx, run, name)
 }
 
-// report says how a task went. The invented models differ in how often they
+// offer describes the tools of a job to the model.
+func (j *job) offer() []map[string]any {
+	steps := j.steps
+	if j.broken {
+		steps = append(slices.Clone(steps), repair)
+	}
+	var out []map[string]any
+	for _, s := range toolServers {
+		for _, d := range s.tools {
+			name := s.name + "__" + d.name
+			if slices.ContainsFunc(steps, func(s step) bool { return s.tool == name }) {
+				out = append(out, map[string]any{"type": "function", "function": map[string]any{
+					"name": name, "description": d.description, "parameters": map[string]any{"type": "object"},
+				}})
+			}
+		}
+	}
+	return out
+}
+
+// report says how a run went. The invented models differ in how often they
 // succeed, and the platform has to find that out.
-func (w *world) report(ctx context.Context, j *job, name string) error {
-	s, err := session.Find(ctx, w.app.DB, w.slugs[j.agent], name, "")
+func (w *world) report(ctx context.Context, run *runOf, name string) error {
+	s, err := session.Find(ctx, w.app.DB, w.slugs[run.job.agent], name, "")
 	if err != nil || s == nil {
 		return err
 	}
-	body, err := json.Marshal(map[string]any{"session": name, "source": "checks", "passed": rand.Float64() < quality[s.ModelID].success[j.task]})
+	passed := run.difficulty < quality[s.ModelID].success[run.job.task]
+	if run.job.broken {
+		_, broken := w.broken.Load(run.number)
+		passed = !broken
+	}
+	body, err := json.Marshal(map[string]any{"session": name, "source": "checks", "passed": passed})
 	if err != nil {
 		return err
 	}
-	_, err = w.post(ctx, "/v1/outcomes", j.agent, name, body)
+	_, err = w.post(ctx, "/v1/outcomes", run.job.agent, name, body)
 	return err
 }
 
@@ -216,6 +274,7 @@ func (w *world) history(ctx context.Context) error {
 		}
 	}
 	usage := make(map[[4]string]*usageRow)
+	runs, solved := make(map[[2]string]float64), make(map[[2]string]float64) // by model and task
 	var sessions []session.Session
 	var outcomes []learn.Outcome
 	var spans []trace.Span
@@ -228,8 +287,8 @@ func (w *world) history(ctx context.Context) error {
 		for _, j := range jobs {
 			for range int(3*float64(j.perDay)*busy + rand.Float64()) {
 				at := day.Add(time.Duration(6*3600+rand.IntN(12*3600)) * time.Second)
-				if at.After(time.Now()) {
-					continue
+				if time.Since(at) < 5*time.Minute {
+					continue // it would end in the future
 				}
 				model := pick(share(j.task, ago))
 				steps := int64(len(j.steps) + 1 + rand.IntN(3))
@@ -237,7 +296,10 @@ func (w *world) history(ctx context.Context) error {
 				cached, out := in*int64(55+rand.IntN(20))/100, steps*int64(300+rand.IntN(700))
 				saved := in * int64(4+rand.IntN(9)) / 100
 				cost, value := prices[model](in, cached, out), 0.0
-				if rand.Float64() < quality[model].success[j.task] {
+				// Without chance, so that the demo always tells the same story.
+				kind := [2]string{model, j.task}
+				if runs[kind]++; solved[kind]+.5 < quality[model].success[j.task]*runs[kind] {
+					solved[kind]++
 					value = 1
 				}
 				s := session.New(w.slugs[j.agent], ids.New("run"))
@@ -285,7 +347,7 @@ func (w *world) history(ctx context.Context) error {
 			return err
 		}
 		for _, o := range outcomes {
-			if err := router.Observe(ctx, tx, o.Task, o.ModelID, o.Value, 1); err != nil {
+			if err := router.Observe(ctx, tx, router.Evidence{Task: o.Task, ModelID: o.ModelID, Complexity: o.Complexity, Value: o.Value, Trust: 1}); err != nil {
 				return err
 			}
 		}

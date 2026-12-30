@@ -63,13 +63,13 @@ type State struct {
 	HeadChanges int    `json:"head_changes,omitzero"`
 	// Canary counts the answers of a new model that are still to be checked,
 	// and Previous is the deployment to return to when one is unusable.
-	Canary    int     `json:"canary,omitzero"`
-	Previous  string  `json:"previous,omitzero"`
-	Rejected  string  `json:"rejected,omitzero"` // deployment that failed the check
-	Escalated bool    `json:"escalated,omitzero"`
-	Signal    string  `json:"signal,omitzero"` // how the work looks: passed, failed, or nothing
-	Decision  string  `json:"decision,omitzero"`
-	Chosen    float64 `json:"chosen,omitzero"` // probability with which the first model was chosen
+	Canary   int     `json:"canary,omitzero"`
+	Previous string  `json:"previous,omitzero"`
+	Rejected string  `json:"rejected,omitzero"` // deployment that failed the check
+	Stuck    string  `json:"stuck,omitzero"`    // model that made no progress, so that another one took over
+	Signal   string  `json:"signal,omitzero"`   // how the work looks: passed, failed, or nothing
+	Decision string  `json:"decision,omitzero"`
+	Chosen   float64 `json:"chosen,omitzero"` // probability with which the first model was chosen
 }
 
 // Signals about the work, from the last test or build and open failures.

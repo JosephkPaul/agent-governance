@@ -1,0 +1,4 @@
+# The same bytes on every system: some files are built into the program, and
+# the hash of the standard rules must not depend on where it was built.
+* text=auto eol=lf
+*.png binary
