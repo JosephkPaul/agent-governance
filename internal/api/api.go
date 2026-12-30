@@ -11,8 +11,9 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -271,15 +272,16 @@ type attempts struct {
 }
 
 const (
-	attemptWindow  = 15 * time.Minute
-	attemptsPerOne = 10 // for one account
-	attemptsPerIP  = 50 // people in one office share an address
+	attemptWindow     = 15 * time.Minute
+	attemptsPerPair   = 10  // for one account from one place
+	attemptsPerPlace  = 50  // people in one office share an address
+	attemptsPerPerson = 200 // for one account; with a low number, a stranger could lock its owner out
 )
 
-func (a *attempts) allowed(account, ip string) bool {
+func (a *attempts) allowed(person, place string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.recent(account) < attemptsPerOne && a.recent(ip) < attemptsPerIP
+	return a.recent(person+" "+place) < attemptsPerPair && a.recent(place) < attemptsPerPlace && a.recent(person) < attemptsPerPerson
 }
 
 func (a *attempts) recent(key string) int {
@@ -295,23 +297,46 @@ func (a *attempts) recent(key string) int {
 	return len(list)
 }
 
-func (a *attempts) fail(keys ...string) {
+func (a *attempts) fail(person, place string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.failed) > 10_000 {
 		clear(a.failed)
 	}
-	for _, k := range keys {
+	for _, k := range []string{person + " " + place, place, person} {
 		a.failed[k] = append(a.failed[k], time.Now())
 	}
 }
 
-func addressOf(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+// addressOf returns the address of the client. A proxy adds the address that it
+// sees at the end of X-Forwarded-For; everything before the last address that
+// is not a trusted proxy is only a claim.
+func (a *API) addressOf(r *http.Request) netip.Addr {
+	from, _ := netip.ParseAddrPort(r.RemoteAddr)
+	at := from.Addr().Unmap()
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for _, hop := range slices.Backward(hops) {
+		if !slices.ContainsFunc(a.Config.Admin.Proxies, func(p netip.Prefix) bool { return p.Contains(at) }) {
+			break
+		}
+		next, err := netip.ParseAddr(strings.TrimSpace(hop))
+		if err != nil {
+			break
+		}
+		at = next.Unmap()
 	}
-	return host
+	return at
+}
+
+// placeOf returns what counts as one place: an address, or in IPv6 the network
+// of one customer, who has more addresses than anybody could count.
+func placeOf(at netip.Addr) string {
+	if at.Is6() {
+		if network, err := at.Prefix(64); err == nil {
+			return network.String()
+		}
+	}
+	return at.String()
 }
 
 // SetupToken returns the secret that allows creating the first account. It is

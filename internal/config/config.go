@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -59,6 +60,8 @@ type Admin struct {
 	Listen    string `yaml:"listen"`
 	PublicURL string `yaml:"public_url"`
 	TLS       TLS    `yaml:"tls"`
+	// Proxies may name the address of a client in the X-Forwarded-For header.
+	Proxies []netip.Prefix `yaml:"trusted_proxies"`
 }
 
 // TLS names the certificate and key files of a listener. Without them it

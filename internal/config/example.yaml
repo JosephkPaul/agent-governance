@@ -45,6 +45,7 @@ mcp_servers: []
 #admin:
   #listen: 127.0.0.1:8081
   #public_url: http://localhost:8081
+  #trusted_proxies: []                 # networks of proxies in front, such as 10.0.0.0/8, so that the client's address is known
   #tls: {cert_file: "", key_file: ""}
 
 # The catalogue of open models, with licences, prices, and benchmark results.

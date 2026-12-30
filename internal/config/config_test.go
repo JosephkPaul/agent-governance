@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,6 +27,7 @@ func TestLoadMergesFileAndEnvironment(t *testing.T) {
 	c, err := Load(write(t, `
 routing: {explore: 0.1}
 catalog: {interval: 2h}
+admin: {trusted_proxies: [10.0.0.0/8, "fd00::/8"]}
 backends:
   - {name: ollama, kind: ollama, url: "http://localhost:11434"}
 `))
@@ -34,6 +36,9 @@ backends:
 	}
 	if c.Routing.Explore != 0.1 || c.Routing.CostWeight != 0.3 || c.Catalog.Interval != 2*time.Hour {
 		t.Errorf("file values must be merged with the defaults, got %+v", c.Routing)
+	}
+	if len(c.Admin.Proxies) != 2 || c.Admin.Proxies[1].String() != "fd00::/8" {
+		t.Errorf("got the proxies %v", c.Admin.Proxies)
 	}
 	if c.Database != "postgres://db/agentgov" {
 		t.Errorf("the environment must win, got %q", c.Database)
@@ -61,7 +66,7 @@ func TestExampleShowsTheDefaults(t *testing.T) {
 	}
 	got.Backends, got.Servers = nil, nil
 	want := Default()
-	want.Gateway.Origins, want.Routing.Aliases = []string{}, map[string]string{}
+	want.Gateway.Origins, want.Admin.Proxies, want.Routing.Aliases = []string{}, []netip.Prefix{}, map[string]string{}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the example differs from the defaults:\n%+v\n%+v", got, want)
 	}

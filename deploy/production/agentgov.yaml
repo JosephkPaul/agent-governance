@@ -1,0 +1,9 @@
+# "agentgov init" writes a file with every setting.
+backends: []
+  # - name: gpu-server
+  #   kind: openai                     # vLLM, SGLang, llama.cpp, and others; or ollama
+  #   url: https://vllm.internal.example/v1
+  #   api_key_env: VLLM_API_KEY        # add the variable to compose.yaml
+
+admin:
+  trusted_proxies: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16] # only Caddy can reach the platform

@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
+
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // Control is the state that every gateway process follows.
@@ -22,15 +25,55 @@ func GetControl(ctx context.Context, q Queryer) (Control, error) {
 // Bump tells every gateway process to reload agents, policies, models, and
 // tools. Call it in the transaction that changes any of them.
 func Bump(ctx context.Context, tx *Tx) error {
-	_, err := tx.Exec(ctx, `UPDATE control SET version = version + 1 WHERE id = 1`)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE control SET version = version + 1 WHERE id = 1`); err != nil {
+		return err
+	}
+	return tx.announce(ctx)
 }
 
 // SetHalt sets or lifts the emergency stop.
 func SetHalt(ctx context.Context, tx *Tx, halted bool, by, reason string) error {
-	_, err := tx.Exec(ctx, `UPDATE control SET version = version + 1, halted = ?, halted_by = ?, halted_reason = ?, halted_at = ? WHERE id = 1`,
-		halted, by, reason, Now())
+	if _, err := tx.Exec(ctx, `UPDATE control SET version = version + 1, halted = ?, halted_by = ?, halted_reason = ?, halted_at = ? WHERE id = 1`,
+		halted, by, reason, Now()); err != nil {
+		return err
+	}
+	return tx.announce(ctx)
+}
+
+// announce wakes everybody who follows the database once the transaction is
+// committed.
+func (t *Tx) announce(ctx context.Context) error {
+	if !t.db.postgres {
+		return nil
+	}
+	_, err := t.Exec(ctx, `NOTIFY agentgov_control`)
 	return err
+}
+
+// Follow sends to wake after every change that Bump or SetHalt has made, in
+// this process or another one, until the context or the connection ends. SQLite
+// cannot tell, so there it only waits.
+func (db *DB) Follow(ctx context.Context, wake chan<- struct{}) error {
+	if !db.postgres {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	conn, err := db.write.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	return conn.Raw(func(c any) error {
+		pg := c.(*stdlib.Conn).Conn()
+		_, err := pg.Exec(ctx, `LISTEN agentgov_control`)
+		for err == nil {
+			select {
+			case wake <- struct{}{}: // also at the start, for what happened before
+			default: // it has not looked since the last time
+			}
+			_, err = pg.WaitForNotification(ctx)
+		}
+		return errors.Join(err, driver.ErrBadConn) // nobody else can use a connection that listens
+	})
 }
 
 // ErrKey is returned for a database that belongs to another master key.

@@ -1,6 +1,7 @@
 // Package control keeps everything that the gateway enforces in memory. A
 // request is checked against one consistent snapshot, without asking the
-// database, and a change reaches every gateway process within a second.
+// database. A change reaches every other gateway process within milliseconds,
+// or within a second if the database cannot announce it.
 package control
 
 import (
@@ -130,16 +131,31 @@ func (w *Watcher) Now() *Snapshot { return w.current.Load() }
 // them before Run starts.
 func (w *Watcher) OnChange(fn func(*Snapshot)) { w.changed = append(w.changed, fn) }
 
-// Run looks for changes until the context ends.
+// Run looks for changes until the context ends: when the database announces
+// one, and every second in case it cannot.
 func (w *Watcher) Run(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	wake := make(chan struct{}, 1)
+	var listener sync.WaitGroup
+	defer listener.Wait()
+	listener.Go(func() {
+		for ctx.Err() == nil {
+			err := w.src.DB.Follow(ctx, wake)
+			w.src.Log.Debug("changes are not announced for some time", "error", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+		}
+	})
 	broken := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-wake:
 		}
 		err := w.Refresh(ctx)
 		if err != nil && !broken && ctx.Err() == nil {

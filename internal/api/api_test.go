@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/JosephkPaul/agent-governance/internal/access"
 	"github.com/JosephkPaul/agent-governance/internal/approval"
@@ -152,12 +155,52 @@ func TestSignInIsLimited(t *testing.T) {
 	p := newPlatform(t, storetest.Open(t))
 	p.as(identity.Viewer)
 	stranger := &person{platform: p}
-	for range attemptsPerOne {
+	for range attemptsPerPair {
 		stranger.do(401, "POST", "/login", fields{"email": "viewer@example.org", "password": "wrong"}, nil)
 	}
 	stranger.do(429, "POST", "/login", fields{"email": "viewer@example.org", "password": password}, nil)
-	if n := len(p.Events("person.login_failed")); n != attemptsPerOne {
-		t.Fatalf("%d failed attempts in the audit log, want %d", n, attemptsPerOne)
+	if n := len(p.Events("person.login_failed")); n != attemptsPerPair {
+		t.Fatalf("%d failed attempts in the audit log, want %d", n, attemptsPerPair)
+	}
+}
+
+func TestStrangersCannotLockSomebodyOut(t *testing.T) {
+	a := attempts{failed: make(map[string][]time.Time)}
+	for range attemptsPerPair {
+		a.fail("ana", "192.0.2.1")
+	}
+	if a.allowed("ana", "192.0.2.1") || !a.allowed("ana", "192.0.2.2") || !a.allowed("ben", "192.0.2.1") {
+		t.Error("ten failures must block one account from one place, and nothing else")
+	}
+	for i := range attemptsPerPerson {
+		a.fail("cem", strconv.Itoa(i))
+	}
+	if a.allowed("cem", "192.0.2.3") {
+		t.Error("many places together must not be able to guess without end")
+	}
+}
+
+func TestAddressBehindProxies(t *testing.T) {
+	var a API
+	a.Config.Admin.Proxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}
+	for _, c := range []struct{ peer, forwarded, want string }{
+		{"192.0.2.1:5", "", "192.0.2.1"},
+		{"192.0.2.1:5", "198.51.100.7", "192.0.2.1"}, // not a proxy of ours, so its claim means nothing
+		{"10.0.0.2:5", "", "10.0.0.2"},
+		{"10.0.0.2:5", "198.51.100.7", "198.51.100.7"},
+		{"10.0.0.2:5", "203.0.113.9, 198.51.100.7, 10.0.0.3", "198.51.100.7"}, // the first address is what the client claims
+		{"10.0.0.2:5", "nonsense, 10.0.0.3", "10.0.0.3"},
+		{"[::ffff:10.0.0.2]:5", "2001:db8::1", "2001:db8::1"},
+	} {
+		r := httptest.NewRequest("POST", "/login", http.NoBody)
+		r.RemoteAddr = c.peer
+		r.Header.Set("X-Forwarded-For", c.forwarded)
+		if got := a.addressOf(r).String(); got != c.want {
+			t.Errorf("%s with %q: got %s, want %s", c.peer, c.forwarded, got, c.want)
+		}
+	}
+	if one, other := placeOf(netip.MustParseAddr("2001:db8::1")), placeOf(netip.MustParseAddr("2001:db8::ffff:2")); one != other || one != "2001:db8::/64" {
+		t.Errorf("one network counts as %s and %s", one, other)
 	}
 }
 

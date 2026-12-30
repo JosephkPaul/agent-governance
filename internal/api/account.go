@@ -145,17 +145,18 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 
 // begin checks a password and starts a session in the browser.
 func (a *API) begin(w http.ResponseWriter, r *http.Request, email, password string) {
-	account, ip := "mail:"+strings.ToLower(strings.TrimSpace(email)), "ip:"+addressOf(r)
-	if !a.logins.allowed(account, ip) {
+	at := a.addressOf(r)
+	person, place := strings.ToLower(strings.TrimSpace(email)), placeOf(at)
+	if !a.logins.allowed(person, place) {
 		a.fail(w, r, &problem{http.StatusTooManyRequests, "There were too many failed attempts. Try again in 15 minutes."})
 		return
 	}
 	u, secret, err := a.People.Login(r.Context(), email, password)
 	if err != nil {
 		if errors.Is(err, identity.ErrCredentials) {
-			a.logins.fail(account, ip)
+			a.logins.fail(person, place)
 			_ = a.DB.Tx(r.Context(), func(tx *store.Tx) error {
-				return audit.Write(r.Context(), tx, audit.Event{Kind: "person.login_failed", Actor: "system", Resource: "person", Decision: audit.Deny, Detail: map[string]any{"address": addressOf(r)}})
+				return audit.Write(r.Context(), tx, audit.Event{Kind: "person.login_failed", Actor: "system", Resource: "person", Decision: audit.Deny, Detail: map[string]any{"address": at.String()}})
 			})
 		}
 		a.fail(w, r, err)

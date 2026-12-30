@@ -1,0 +1,53 @@
+# The platform on one machine, for a first look and for small teams:
+#
+#   docker compose up -d
+#   docker compose logs agentgov      shows the link that creates the first account
+#
+# It uses the models of an Ollama on this machine. To run Ollama in a container
+# as well:
+#
+#   OLLAMA_URL=http://ollama:11434 docker compose --profile ollama up -d
+#   docker compose exec ollama ollama pull gemma4:e4b
+#
+# deploy/production has an example with HTTPS, PostgreSQL, and two copies of the
+# platform.
+services:
+  agentgov:
+    image: ghcr.io/josephkpaul/agent-governance:latest
+    build: .
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:8080:8080 # for agents
+      - 127.0.0.1:8081:8081 # the dashboard
+    configs:
+      - source: agentgov
+        target: /etc/agentgov/agentgov.yaml
+    volumes:
+      - data:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 30s
+
+  ollama:
+    image: ollama/ollama
+    profiles: [ollama]
+    restart: unless-stopped
+    volumes:
+      - models:/root/.ollama
+    # With an NVIDIA graphics card and its container toolkit:
+    # deploy: {resources: {reservations: {devices: [{driver: nvidia, count: all, capabilities: [gpu]}]}}}
+
+configs:
+  agentgov:
+    # "agentgov init" writes a file with every setting.
+    content: |
+      backends:
+        - name: ollama
+          kind: ollama
+          url: ${OLLAMA_URL:-http://host.docker.internal:11434}
+
+volumes:
+  data:
+  models:

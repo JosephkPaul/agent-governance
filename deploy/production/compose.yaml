@@ -1,0 +1,72 @@
+# Two copies of the platform with PostgreSQL, behind Caddy, which gets
+# certificates by itself. docs/operations.md explains the parts.
+#
+#   cp .env.example .env              fill it in
+#   docker compose up -d
+#   docker compose logs agentgov      shows the link that creates the first account
+name: agentgov
+
+services:
+  agentgov:
+    image: ghcr.io/josephkpaul/agent-governance:${AGENTGOV_VERSION:-latest}
+    restart: unless-stopped
+    deploy:
+      replicas: 2
+    environment:
+      AGENTGOV_DATABASE: postgres://agentgov:${POSTGRES_PASSWORD:?}@postgres/agentgov?sslmode=disable
+      AGENTGOV_MASTER_KEY: ${AGENTGOV_MASTER_KEY:?}
+      AGENTGOV_GATEWAY_URL: https://${GATEWAY_DOMAIN:?}
+      AGENTGOV_ADMIN_URL: https://${DASHBOARD_DOMAIN:?}
+    volumes:
+      - ./agentgov.yaml:/etc/agentgov/agentgov.yaml:ro
+    networks: [front, back]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agentgov
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - database:/var/lib/postgresql
+    networks: [back]
+    healthcheck:
+      test: [CMD, pg_isready, -U, agentgov, -h, localhost]
+      interval: 5s
+      start_period: 60s
+      start_interval: 1s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - 80:80
+      - 443:443
+      - 443:443/udp
+    environment:
+      GATEWAY_DOMAIN: ${GATEWAY_DOMAIN:?}
+      DASHBOARD_DOMAIN: ${DASHBOARD_DOMAIN:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    networks: [front]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  front:
+  back:
+    internal: true
+
+volumes:
+  database:
+  certificates:

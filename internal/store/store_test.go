@@ -121,6 +121,52 @@ func TestLeaseHasOneHolder(t *testing.T) {
 	})
 }
 
+// Another process learns of a change when it is committed, and not before.
+func TestChangesAreAnnounced(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		ctx, cancel := context.WithCancel(t.Context())
+		wake, done := make(chan struct{}, 1), make(chan error, 1)
+		go func() { done <- db.Follow(ctx, wake) }()
+		defer func() {
+			cancel()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Errorf("following ended with %v", err)
+			}
+		}()
+		if db.Kind() == "sqlite" {
+			return // it cannot announce anything, and must only end in time
+		}
+		woken := func(within time.Duration) bool {
+			select {
+			case <-wake:
+				return true
+			case <-time.After(within):
+				return false
+			}
+		}
+		if !woken(10 * time.Second) {
+			t.Fatal("it does not listen")
+		}
+		for name, change := range map[string]func(context.Context, *store.Tx) error{
+			"bump": store.Bump,
+			"halt": func(ctx context.Context, tx *store.Tx) error { return store.SetHalt(ctx, tx, true, "x", "y") },
+		} {
+			err := db.Tx(ctx, func(tx *store.Tx) error {
+				if err := change(ctx, tx); err != nil {
+					return err
+				}
+				if woken(100 * time.Millisecond) {
+					t.Errorf("%s: a change that is not committed was announced", name)
+				}
+				return nil
+			})
+			if err != nil || !woken(10*time.Second) {
+				t.Errorf("%s was not announced, %v", name, err)
+			}
+		}
+	})
+}
+
 func TestDatabaseAcceptsOneMasterKey(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db *store.DB) {
 		for _, step := range []struct {
