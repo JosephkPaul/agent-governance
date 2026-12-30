@@ -16,6 +16,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/router"
 	"github.com/JosephkPaul/agent-governance/internal/session"
 	"github.com/JosephkPaul/agent-governance/internal/store"
+	"github.com/JosephkPaul/agent-governance/internal/trace"
 )
 
 // job is something that a demo agent does again and again. "%d" stands for a
@@ -216,6 +217,7 @@ func (w *world) history(ctx context.Context) error {
 	usage := make(map[[4]string]*usageRow)
 	var sessions []session.Session
 	var outcomes []learn.Outcome
+	var spans []trace.Span
 	for ago := 59; ago >= 0; ago-- {
 		day := today().AddDate(0, 0, -ago)
 		busy := 1 - float64(ago)/120 // the use of agents grows
@@ -242,6 +244,9 @@ func (w *world) history(ctx context.Context) error {
 				s.CostUSD, s.SavedUSD, s.Outcome, s.OutcomeTier = cost, prices[model](saved, 0, 0), value, learn.Verified
 				s.StartedAt, s.LastAt = store.At(at), store.At(at.Add(time.Duration(steps*int64(8+rand.IntN(20)))*time.Second))
 				s.Untrusted, s.Sensitive = j.task == router.WebResearch, j.agent == "Invoice reader"
+				if ago < 3 {
+					spans = append(spans, spansOf(s, j.steps)...)
+				}
 				if ago < 29 {
 					sessions = append(sessions, *s)
 					outcomes = append(outcomes, learn.Outcome{
@@ -275,6 +280,9 @@ func (w *world) history(ctx context.Context) error {
 		if err := store.Insert(ctx, tx, "outcomes", outcomes...); err != nil {
 			return err
 		}
+		if err := store.Insert(ctx, tx, "spans", spans...); err != nil {
+			return err
+		}
 		for _, o := range outcomes {
 			if err := router.Observe(ctx, tx, o.Task, o.ModelID, o.Value, 1); err != nil {
 				return err
@@ -285,6 +293,28 @@ func (w *world) history(ctx context.Context) error {
 		}
 		return w.age(ctx, tx)
 	})
+}
+
+// spansOf invents the calls of a session: model and tools take turns.
+func spansOf(s *session.Session, steps []step) []trace.Span {
+	var out []trace.Span
+	at := s.StartedAt.Time
+	add := func(span trace.Span, duration time.Duration) {
+		span.TraceID, span.SpanID, span.Source, span.Status = strings.ReplaceAll(s.ID, "_", ""), ids.New("spn"), "gateway", trace.OK
+		span.SessionID, span.AgentID, span.StartedAt, span.DurationMS = s.ID, s.AgentID, store.At(at), duration.Milliseconds()
+		out = append(out, span)
+		at = at.Add(duration + 40*time.Millisecond)
+	}
+	for i := range s.Steps {
+		add(trace.Span{
+			Kind: trace.Model, Name: "chat " + s.ModelID, ModelID: s.ModelID, FirstMS: int64(200 + rand.IntN(400)),
+			TokensIn: s.TokensIn / s.Steps, TokensCached: s.TokensCached / s.Steps, TokensOut: s.TokensOut / s.Steps, CostUSD: s.CostUSD / float64(s.Steps),
+		}, time.Duration(2000+rand.IntN(9000))*time.Millisecond)
+		if i < int64(len(steps)) {
+			add(trace.Span{Kind: trace.Tool, Name: "execute_tool " + steps[i].tool, Tool: steps[i].tool}, time.Duration(80+rand.IntN(1500))*time.Millisecond)
+		}
+	}
+	return out
 }
 
 // spend counts the invented history against the budgets.
@@ -323,6 +353,7 @@ func (w *world) age(ctx context.Context, tx *store.Tx) error {
 		`UPDATE agents SET created_at = created_at - ?, last_seen_at = 0 WHERE id = ?`:                             {70 * day, w.slugs["Nightly cleanup"]},
 		`UPDATE agents SET created_at = created_at - ?, approved_at = approved_at - ? WHERE approval = 'approved'`: {62 * day, 62 * day},
 		`UPDATE budgets SET created_at = created_at - ? WHERE scope <> '` + budget.Session + `'`:                   {40 * day},
+		`UPDATE agent_keys SET last_used_at = ? WHERE agent_id <> ?`:                                               {time.Now().UnixMilli(), w.slugs["Nightly cleanup"]},
 		`UPDATE agent_keys SET expires_at = ? WHERE agent_id = ?`:                                                  {time.Now().UnixMilli() + 5*day, w.slugs["Data analyst"]},
 		`UPDATE agents SET last_seen_at = ? WHERE id NOT IN (?, ?)`:                                                {time.Now().UnixMilli(), w.slugs["Nightly cleanup"], w.slugs["Onboarding guide"]},
 	} {

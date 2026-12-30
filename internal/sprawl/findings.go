@@ -222,8 +222,9 @@ func (c *checker) permissions() error {
 			c.add("many_tools", a.ID, a.ID, Low, map[string]any{"tools": len(granted)},
 				"%s receives the descriptions of %d tools with every request. The endpoint /mcp/search would replace them with two", a.Spec.V.Name, len(granted))
 		}
-		// New agents have not had the time to use everything.
-		if len(unused) == 0 || c.Now.Sub(a.ApprovedAt.Time) < observed || c.Now.Sub(a.LastSeenAt.Time) > observed {
+		// New agents have not had the time to use everything, and quarantined
+		// ones cannot use anything.
+		if len(unused) == 0 || a.Containment != registry.Active || c.Now.Sub(a.ApprovedAt.Time) < observed || c.Now.Sub(a.LastSeenAt.Time) > observed {
 			continue
 		}
 		slices.Sort(unused)

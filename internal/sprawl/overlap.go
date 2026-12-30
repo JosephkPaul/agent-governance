@@ -9,8 +9,11 @@ import (
 )
 
 const (
-	// alike is the score above which two agents are reported as duplicates.
-	alike = 0.6
+	// alike is the score from which two agents are reported as duplicates.
+	alike = 0.5
+	// related is the score from which an agent is shown to somebody who is
+	// about to register a new one. A needless hint costs little there.
+	related = 0.3
 	// tellingWords is the length that a purpose needs before it is compared.
 	// Two agents that only say "helper bot" have nothing in common yet.
 	tellingWords = 5
@@ -36,7 +39,7 @@ func SimilarTo(spec registry.Spec, agents []*registry.Agent) []Similar {
 	}
 	x := match.NewIndex(texts)
 	for i, a := range agents {
-		if score := resemblance(x, 0, i+1, &spec, &a.Spec.V); score >= alike && a.Containment != registry.Retired {
+		if score := resemblance(x, 0, i+1, &spec, &a.Spec.V); score >= related && a.Containment != registry.Retired {
 			out = append(out, Similar{a, score})
 		}
 	}
