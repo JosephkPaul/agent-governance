@@ -128,7 +128,7 @@ func TestKeyRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, secret, ok := SplitCredential(plain)
+	id, secret, ok := ParseKey(plain)
 	if !ok || id != first.ID || !r.keys.CheckSecret(secret, first.Hash) {
 		t.Fatalf("the plain key must match its record: %q", plain)
 	}

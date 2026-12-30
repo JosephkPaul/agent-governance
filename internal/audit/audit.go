@@ -8,6 +8,7 @@
 package audit
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -199,7 +200,7 @@ type Filter struct {
 	Decision  string
 	Before    int64 // only events with a lower sequence number
 	Since     store.Time
-	Limit     int
+	Limit     int // 100 if not set
 }
 
 // List returns matching events, newest first.
@@ -224,7 +225,7 @@ func List(ctx context.Context, q store.Queryer, f Filter) ([]Row, error) {
 	if !f.Since.IsZero() {
 		add("at >= ?", f.Since)
 	}
-	args = append(args, f.Limit)
+	args = append(args, cmp.Or(f.Limit, 100))
 	return store.Select[Row](ctx, q, `SELECT `+store.Columns[Row]()+` FROM audit_events WHERE `+
 		strings.Join(where, " AND ")+` ORDER BY seq DESC LIMIT ?`, args...)
 }

@@ -18,7 +18,6 @@ import (
 
 	"github.com/JosephkPaul/agent-governance/internal/audit"
 	"github.com/JosephkPaul/agent-governance/internal/ids"
-	"github.com/JosephkPaul/agent-governance/internal/registry"
 	"github.com/JosephkPaul/agent-governance/internal/secrets"
 	"github.com/JosephkPaul/agent-governance/internal/store"
 )
@@ -233,7 +232,7 @@ func (p *People) issue(ctx context.Context, u User, kind, name string, lifetime 
 
 // Authenticate returns the person behind a session cookie or API token.
 func (p *People) Authenticate(ctx context.Context, plain string) (User, Credential, error) {
-	id, secret, ok := registry.SplitCredential(plain)
+	id, secret, ok := ids.Split(plain)
 	if !ok {
 		return User{}, Credential{}, ErrCredentials
 	}

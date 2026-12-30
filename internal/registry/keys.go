@@ -30,13 +30,15 @@ type Key struct {
 // Valid reports whether the key may be used at t.
 func (k *Key) Valid(t time.Time) bool { return k.RevokedAt.IsZero() && t.Before(k.ExpiresAt.Time) }
 
-// SplitCredential separates "<id>_<secret>".
-func SplitCredential(s string) (id, secret string, ok bool) {
-	i := strings.LastIndexByte(s, '_')
-	if i <= 0 || i == len(s)-1 {
+const keyPrefix = "agk"
+
+// ParseKey splits an agent key into its ID and its secret. It reports false
+// for other credentials, such as access tokens.
+func ParseKey(s string) (id, secret string, ok bool) {
+	if !strings.HasPrefix(s, keyPrefix+"_") {
 		return "", "", false
 	}
-	return s[:i], s[i+1:], true
+	return ids.Split(s)
 }
 
 // Keys lists the keys of an agent, newest first.
@@ -48,7 +50,7 @@ func (r *Registry) Keys(ctx context.Context, agentID string) ([]Key, error) {
 func (r *Registry) IssueKey(ctx context.Context, actor, agentID, label string) (Key, string, error) {
 	secret, now := ids.Secret(32), store.Now()
 	k := Key{
-		ID: ids.New("agk"), AgentID: agentID, Label: strings.TrimSpace(label), Hash: r.keys.HashSecret(secret),
+		ID: ids.New(keyPrefix), AgentID: agentID, Label: strings.TrimSpace(label), Hash: r.keys.HashSecret(secret),
 		CreatedBy: actor, CreatedAt: now, ExpiresAt: store.At(now.Add(r.rules.KeyLifetime)),
 	}
 	err := r.db.Tx(ctx, func(tx *store.Tx) error {

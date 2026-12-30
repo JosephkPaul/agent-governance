@@ -87,6 +87,13 @@ type identifier struct {
 	weight float64
 }
 
+// background is the most that an identifier weighs that only tools mentioned.
+// A single listing or log can hold thousands of them. They are carried when
+// there is room, but losing them is no loss: the tool can be called again.
+const background = 0.2
+
+func (id identifier) used() bool { return id.weight > background }
+
 // identifiersIn returns the identifiers of a conversation, most important
 // first. What the user wrote matters more than what the agent wrote, which
 // matters more than tool output, and recent mentions matter more than old.
@@ -115,6 +122,8 @@ func identifiersIn(messages []llm.Message) []identifier {
 			weight = 3 * age
 			find.in(m.Content.Text(), add)
 		case llm.Assistant:
+			weight = 0.6 * age
+			find.in(m.Content.Text(), add)
 			for _, c := range m.ToolCalls {
 				weight = age
 				if writeToolRE.MatchString(c.Function.Name) {
@@ -123,7 +132,7 @@ func identifiersIn(messages []llm.Message) []identifier {
 				find.in(c.Function.Arguments, add)
 			}
 		case llm.ToolRole:
-			weight = 0.2 * age
+			weight = background * age
 			if text := m.Content.Text(); len(text) < 20_000 {
 				find.in(text, add)
 			}

@@ -20,6 +20,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/config"
 	"github.com/JosephkPaul/agent-governance/internal/ids"
 	"github.com/JosephkPaul/agent-governance/internal/llm"
+	"github.com/JosephkPaul/agent-governance/internal/netguard"
 	"github.com/JosephkPaul/agent-governance/internal/secrets"
 	"github.com/JosephkPaul/agent-governance/internal/store"
 )
@@ -90,18 +91,16 @@ type Deployment struct {
 
 // Manager keeps the list of servers and deployments up to date.
 type Manager struct {
-	db     *store.DB
-	keys   *secrets.Keyring
-	client *http.Client
-	log    *slog.Logger
+	db              *store.DB
+	keys            *secrets.Keyring
+	inside, outside *http.Client
+	log             *slog.Logger
 }
 
 // NewManager returns a manager.
 func NewManager(db *store.DB, keys *secrets.Keyring, log *slog.Logger) *Manager {
-	return &Manager{db: db, keys: keys, log: log, client: &http.Client{
-		Timeout:       15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	const timeout = 15 * time.Second
+	return &Manager{db: db, keys: keys, log: log, inside: netguard.Client(true, timeout), outside: netguard.Client(false, timeout)}
 }
 
 // List returns every server.
@@ -175,6 +174,9 @@ func (m *Manager) apply(b *Backend, in Input) error {
 	case in.MaxConcurrency < 0:
 		return fmt.Errorf("%w: max_concurrency must not be negative", ErrInvalid)
 	}
+	if in.BaseURL != b.BaseURL && in.APIKey == nil {
+		b.Credential = "" // a stored key must not go to a new address unseen
+	}
 	b.Name, b.Kind, b.BaseURL, b.Enabled, b.MaxConcurrency, b.APIs.V = in.Name, in.Kind, in.BaseURL, in.Enabled, in.MaxConcurrency, in.APIs
 	if in.SelfHosted != nil {
 		b.SelfHosted = *in.SelfHosted
@@ -194,6 +196,13 @@ func privateHost(host string) bool {
 		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
 	return !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal")
+}
+
+// inside reports whether the server may be on a private address. A public name
+// that suddenly resolves to one is refused.
+func (b *Backend) inside() bool {
+	u, err := url.Parse(b.BaseURL)
+	return err == nil && (b.SelfHosted || privateHost(u.Hostname()))
 }
 
 func (m *Manager) store(ctx context.Context, tx *store.Tx, actor string, b Backend) error {
@@ -262,7 +271,7 @@ func (m *Manager) SyncConfig(ctx context.Context, wanted []config.Backend) error
 			for _, api := range w.APIs {
 				in.APIs = append(in.APIs, llm.API(api))
 			}
-			if key != old {
+			if key != old || b.BaseURL != "" && b.Credential != "" && in.BaseURL != b.BaseURL {
 				in.APIKey = &key
 			}
 			if err := m.apply(&b, in); err != nil {

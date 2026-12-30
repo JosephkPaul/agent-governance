@@ -70,7 +70,6 @@ type State struct {
 	Signal    string  `json:"signal,omitzero"` // how the work looks: passed, failed, or nothing
 	Decision  string  `json:"decision,omitzero"`
 	Chosen    float64 `json:"chosen,omitzero"` // probability with which the first model was chosen
-	Pressure  float64 `json:"pressure,omitzero"`
 }
 
 // Signals about the work, from the last test or build and open failures.
@@ -130,6 +129,21 @@ func Find(ctx context.Context, q store.Queryer, agentID, externalID, lastAnswer 
 	return &rows[i], nil
 }
 
+// OfAnswer returns the session whose last answer has the given digest or ID, or
+// nil.
+func OfAnswer(ctx context.Context, q store.Queryer, agentID, last string) (*Session, error) {
+	rows, err := recent(ctx, q, agentID)
+	if i := slices.IndexFunc(rows, func(s Session) bool { return s.State.V.Last == last }); i >= 0 {
+		return &rows[i], nil
+	}
+	return nil, err
+}
+
+func recent(ctx context.Context, q store.Queryer, agentID string) ([]Session, error) {
+	return store.Select[Session](ctx, q, `SELECT `+store.Columns[Session]()+` FROM sessions
+		WHERE agent_id = ? AND last_at > ? ORDER BY last_at DESC LIMIT 50`, agentID, store.At(time.Now().Add(-time.Hour)))
+}
+
 // Get returns a session.
 func Get(ctx context.Context, q store.Queryer, id string) (Session, error) {
 	return store.Get[Session](ctx, q, `SELECT `+store.Columns[Session]()+` FROM sessions WHERE id = ?`, id)
@@ -139,8 +153,7 @@ func Get(ctx context.Context, q store.Queryer, id string) (Session, error) {
 // a match it returns the session that the agent used last, if that was within
 // the last few minutes, and otherwise nil.
 func OfCall(ctx context.Context, q store.Queryer, agentID, call string) (*Session, error) {
-	rows, err := store.Select[Session](ctx, q, `SELECT `+store.Columns[Session]()+` FROM sessions
-		WHERE agent_id = ? AND last_at > ? ORDER BY last_at DESC LIMIT 50`, agentID, store.At(time.Now().Add(-time.Hour)))
+	rows, err := recent(ctx, q, agentID)
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}

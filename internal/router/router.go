@@ -24,11 +24,12 @@ const (
 	ReasonExplore    = "exploration"
 	ReasonTrial      = "trial"
 	ReasonRequested  = "requested"
-	ReasonPinned     = "pinned"
 	ReasonFailover   = "failover"
 	ReasonEscalation = "escalation"
 	ReasonOverflow   = "context_overflow"
 	ReasonIdle       = "idle_session"
+	ReasonBudget     = "budget_pressure"
+	ReasonRollback   = "rollback"
 	ReasonOnly       = "only_choice"
 )
 

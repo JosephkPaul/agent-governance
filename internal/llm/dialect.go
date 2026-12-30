@@ -132,6 +132,7 @@ type genericUsage struct {
 type Meter struct {
 	api     API
 	usage   genericUsage
+	ID      string // of the answer, which a later request may refer to
 	Metered bool
 	Failed  bool
 }
@@ -152,13 +153,14 @@ func (m *Meter) Tokens() Tokens {
 // Body reads a complete, non-streamed answer.
 func (m *Meter) Body(body []byte) error {
 	var r struct {
+		ID     string        `json:"id"`
 		Usage  *genericUsage `json:"usage"`
 		Status string        `json:"status"`
 	}
 	if err := json.Unmarshal(body, &r, lenient); err != nil {
 		return errors.New("the backend sent an answer that is not JSON")
 	}
-	m.Failed = r.Status == "failed"
+	m.ID, m.Failed = r.ID, r.Status == "failed"
 	m.merge(r.Usage)
 	return nil
 }
@@ -169,6 +171,7 @@ func (m *Meter) Event(e Event) {
 		Type     string        `json:"type"`
 		Usage    *genericUsage `json:"usage"`
 		Response *struct {
+			ID    string        `json:"id"`
 			Usage *genericUsage `json:"usage"`
 		} `json:"response"`
 		Message *struct {
@@ -184,6 +187,7 @@ func (m *Meter) Event(e Event) {
 	}
 	m.merge(ev.Usage)
 	if ev.Response != nil {
+		m.ID = ev.Response.ID
 		m.merge(ev.Response.Usage)
 	}
 	if ev.Message != nil {

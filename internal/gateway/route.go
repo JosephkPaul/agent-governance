@@ -1,0 +1,458 @@
+package gateway
+
+import (
+	"cmp"
+	"context"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/JosephkPaul/agent-governance/internal/access"
+	"github.com/JosephkPaul/agent-governance/internal/approval"
+	"github.com/JosephkPaul/agent-governance/internal/audit"
+	"github.com/JosephkPaul/agent-governance/internal/catalog"
+	"github.com/JosephkPaul/agent-governance/internal/continuity"
+	"github.com/JosephkPaul/agent-governance/internal/control"
+	"github.com/JosephkPaul/agent-governance/internal/ids"
+	"github.com/JosephkPaul/agent-governance/internal/llm"
+	"github.com/JosephkPaul/agent-governance/internal/policy"
+	"github.com/JosephkPaul/agent-governance/internal/router"
+	"github.com/JosephkPaul/agent-governance/internal/session"
+	"github.com/JosephkPaul/agent-governance/internal/store"
+	"github.com/JosephkPaul/agent-governance/internal/tokens"
+)
+
+const (
+	defaultWindow = 8192
+	defaultOutput = 8192
+	canaryAnswers = 3    // answers that are checked after a change of model
+	clearlyBetter = 0.03 // success rate that justifies an escalation
+	highPressure  = 0.5
+	keptScores    = 20 // candidates stored with a decision
+)
+
+// need is what a request demands of a model.
+type need struct {
+	kind          string
+	tools, images bool
+}
+
+func needOf(req *llm.Request) need {
+	n := need{kind: catalog.Chat, tools: len(req.Tools) > 0}
+	// An image in the latest turn is what the request is about. Older ones may
+	// be left out when the session moves to a model that cannot see.
+	for i := len(req.Messages) - 1; i >= 0 && req.Messages[i].Role != llm.Assistant; i-- {
+		n.images = n.images || len(req.Messages[i].Content.Media()) > 0
+	}
+	return n
+}
+
+// refusal is the best explanation why no model is left.
+type refusal struct {
+	*access.Refusal
+	model string
+	rules []string
+	rank  int // refusals that somebody can act on rank higher
+}
+
+// options returns the deployments that may answer the request, by ID.
+func (c *call) options(ctx context.Context, n need, excluded map[string]bool) (map[string]*control.Deployment, error) {
+	all, ready := make(map[string]*control.Deployment), make(map[string]*control.Deployment)
+	var why *refusal
+	for id, d := range c.rules.Deployments {
+		if excluded[id] || c.want.models != nil && !c.want.models[d.ModelID] || d.Model.Card.V.Kind != n.kind || !d.Backend.Supports(c.api) {
+			continue
+		}
+		if r := c.unusable(ctx, d, n); r != nil {
+			if why == nil || r.rank > why.rank || r.rank == why.rank && r.model < why.model {
+				why = r
+			}
+			continue
+		}
+		all[id] = d
+		if d.Backend.Healthy && c.Pool.Ready(d.BackendID) {
+			ready[id] = d
+		}
+	}
+	switch {
+	case len(ready) > 0:
+		return ready, nil
+	case len(all) > 0:
+		return all, nil // all servers look bad, but asking costs little
+	case why != nil:
+		return nil, c.deny(ctx, why.Refusal, "model:"+why.model, why.rules)
+	case c.want.models != nil:
+		return nil, access.Refuse(http.StatusNotFound, codeNoModel, "No model server offers %q for this kind of request at the moment.", c.want.name)
+	}
+	return nil, access.Refuse(http.StatusServiceUnavailable, codeUnavailable, "No model server is connected that can answer this kind of request.")
+}
+
+// unusable returns why a deployment may not answer, or nil.
+func (c *call) unusable(ctx context.Context, d *control.Deployment, n need) *refusal {
+	refuse := func(rank, status int, code, format string, args ...any) *refusal {
+		return &refusal{Refusal: access.Refuse(status, code, format, args...), model: d.ModelID, rank: rank}
+	}
+	card := &d.Model.Card.V
+	switch d.Model.Lifecycle {
+	case catalog.Approved, catalog.Trial:
+	case catalog.Deprecated:
+		if c.session.ModelID != d.ModelID {
+			return refuse(1, http.StatusForbidden, codeDenied, "The model %s is being phased out and takes no new sessions.", d.ModelID)
+		}
+	case catalog.Blocked:
+		return refuse(1, http.StatusForbidden, codeDenied, "The model %s is blocked by an administrator.", d.ModelID)
+	default:
+		return refuse(1, http.StatusForbidden, codeDenied, "The model %s has not been approved for use.", d.ModelID)
+	}
+	switch {
+	case !c.agent.Spec.V.MayUseModel(d.ModelID):
+		return refuse(2, http.StatusForbidden, codeDenied, "The registration of this agent does not include the model %s.", d.ModelID)
+	case n.tools && !card.Tools:
+		return refuse(0, http.StatusBadRequest, codeInvalid, "The model %s cannot call tools.", d.ModelID)
+	case n.images && !slices.Contains(card.Inputs, "image"):
+		return refuse(0, http.StatusBadRequest, codeInvalid, "The model %s cannot read images.", d.ModelID)
+	}
+	ask := func(approved bool) policy.Decision {
+		return c.rules.Policy.UseModel(control.Subject(c.agent), d.Policy(), policy.Session{Untrusted: c.session.Untrusted, Sensitive: c.session.Sensitive}, approved)
+	}
+	decision := ask(false)
+	if decision.Outcome == audit.NeedsApproval && c.approvals(ctx)[d.ModelID] {
+		decision = ask(true)
+	}
+	switch decision.Outcome {
+	case audit.Allow:
+		return nil
+	case audit.NeedsApproval:
+		if c.want.models == nil {
+			return refuse(2, http.StatusForbidden, codeDenied, "%s", decision.Reason)
+		}
+		r := refuse(4, http.StatusForbidden, codeApproval, "%s", decision.Reason)
+		r.rules = decision.Rules
+		open, err := approval.Obtain(ctx, c.DB, approval.Request{Kind: approval.ModelUse, AgentID: c.agent.ID, SessionID: c.session.ID, Subject: d.ModelID, Reason: decision.Reason})
+		switch {
+		case err != nil:
+			c.Log.Error("cannot store an approval request", "error", err)
+		case open.Status == approval.Rejected:
+			r.Message = "A person has refused this agent the model " + d.ModelID + ". " + open.Note
+		default:
+			r.Message += " Approval request " + open.ID + " has been sent. Try again after it was approved."
+		}
+		return r
+	}
+	r := refuse(3, http.StatusForbidden, codeDenied, "%s", decision.Reason)
+	r.rules = decision.Rules
+	return r
+}
+
+// plan says who answers a request and what that model gets to see.
+type plan struct {
+	target *control.Deployment
+	view   continuity.View
+	since  int // messages that the target has not seen as its own
+	report *continuity.Report
+	reason string // empty when everything stays as it was
+	choice router.Choice
+}
+
+// sizer estimates the size of a conversation for a model.
+type sizer struct {
+	estimator *tokens.Estimator
+	tools     tokens.Counts
+}
+
+func (s sizer) of(modelID string) func([]llm.Message) int64 {
+	return func(messages []llm.Message) int64 {
+		return s.estimator.Estimate(modelID, s.tools.Add(countMessages(messages)), len(messages))
+	}
+}
+
+func countMessages(messages []llm.Message) tokens.Counts {
+	var c tokens.Counts
+	for i := range messages {
+		m := &messages[i]
+		c = c.Add(tokens.Count(m.Content.Text()))
+		for _, t := range m.ToolCalls {
+			c = c.Add(tokens.Count(t.Function.Name, t.Function.Arguments))
+		}
+		for _, thought := range []*string{m.Reasoning, m.ReasoningContent} {
+			if thought != nil {
+				c = c.Add(tokens.Count(*thought))
+			}
+		}
+	}
+	return c
+}
+
+func countTools(list []llm.Tool) tokens.Counts {
+	var c tokens.Counts
+	for _, t := range list {
+		c = c.Add(tokens.Count(t.Function.Name, t.Function.Description, string(t.Function.Parameters)))
+	}
+	return c
+}
+
+// room returns the context window of a deployment and the part of it to keep
+// free for the answer.
+func (c *call) room(d *control.Deployment, limit int64) (window, output int64) {
+	window = cmp.Or(d.ContextWindow, defaultWindow)
+	if c.tight[d.ID] {
+		window = window * 6 / 10
+	}
+	output = limit
+	if output <= 0 || output > window/2 {
+		output = min(cmp.Or(d.Model.Card.V.MaxOutput, defaultOutput), window/4)
+	}
+	return window, output
+}
+
+// plan decides which deployment answers. A running session stays with its model
+// unless there is a reason to move, because a move costs the prompt cache and
+// always carries some risk.
+func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]bool) (*plan, error) {
+	options, err := c.options(ctx, needOf(req), excluded)
+	if err != nil {
+		return nil, err
+	}
+	s, st := c.session, &c.session.State.V
+	viewed, valid := st.View.Apply(req.Messages)
+	if !valid {
+		st.View, viewed = continuity.View{}, req.Messages // the client has rewritten its history
+	}
+	sizes := sizer{c.Estimator, countTools(req.Tools)}
+	current := options[s.DeploymentID]
+	size := sizes.of(s.ModelID)(viewed)
+	query := router.Query{Task: s.Task, Complexity: s.Complexity, Mode: c.want.mode, Incumbent: s.ModelID, Pressure: c.budgetPressure()}
+	if s.DeploymentID == "" {
+		risk := c.agent.Spec.V.RiskTier
+		query.Explore = risk != "high"
+		query.Trial = risk == "low" || risk != "high" && c.agent.Spec.V.Environment != "production"
+	}
+	_, output := c.room(cmp.Or(current, first(options)), req.OutputLimit())
+	query.Tokens = expected(size, output, len(req.Tools) > 0)
+
+	move := c.reasonToMove(req, options, current, size, query)
+	if move.reason == "" {
+		window, output := c.room(current, req.OutputLimit())
+		stay := &plan{target: current, view: st.View, since: st.Since}
+		if size+output <= window && size <= window*int64(c.Config.Tokens.CompactAt)/100 {
+			return stay, nil
+		}
+		target := continuity.Target{Window: window, Output: output, Size: sizes.of(current.ModelID)}
+		if view, report, err := continuity.Prepare(req.Messages, target, c.Config.Tokens.KeepRecent, false); err == nil {
+			stay.view, stay.report, stay.reason = view, &report, router.ReasonOverflow
+			return stay, nil
+		}
+		move.reason, move.fallback = router.ReasonOverflow, stay
+		for _, d := range options {
+			if d.ContextWindow > current.ContextWindow {
+				move.to = append(move.to, d)
+			}
+		}
+		if size+output > window {
+			move.fallback = nil
+		}
+	}
+
+	candidates := move.to
+	slices.SortFunc(candidates, func(a, b *control.Deployment) int { return cmp.Compare(a.ID, b.ID) })
+	if move.mode != "" {
+		query.Mode = move.mode
+	}
+	for len(candidates) > 0 {
+		choice, d := c.choose(candidates, query)
+		if move.fallback != nil && d == move.fallback.target {
+			return move.fallback, nil // staying is still the best choice
+		}
+		p := &plan{target: d, reason: move.reason, choice: choice, since: len(req.Messages)}
+		if move.reason == newSession {
+			if p.reason = choice.Reason; c.want.models != nil {
+				p.reason = router.ReasonRequested
+			}
+		}
+		window, output := c.room(d, req.OutputLimit())
+		measure := sizes.of(d.ModelID)
+		switch {
+		case d.ModelID == s.ModelID && !move.fresh && measure(viewed)+output <= window:
+			p.view, p.since = st.View, st.Since // the same model on another server
+			return p, nil
+		case s.DeploymentID == "" && measure(req.Messages)+output <= window:
+			return p, nil
+		}
+		view, report, err := continuity.Prepare(req.Messages, continuity.Target{Window: window, Output: output, Size: measure}, c.Config.Tokens.KeepRecent, move.fresh)
+		if err == nil {
+			p.view, p.report = view, &report
+			return p, nil
+		}
+		candidates = slices.DeleteFunc(candidates, func(o *control.Deployment) bool { return o == d })
+	}
+	if move.fallback != nil {
+		return move.fallback, nil
+	}
+	largest := int64(0)
+	for _, d := range options {
+		largest = max(largest, d.ContextWindow)
+	}
+	return nil, access.Refuse(http.StatusBadRequest, codeContext,
+		"The conversation has about %d tokens and cannot be shortened without losing its context. The largest context window among the allowed models is %d tokens.", size, largest)
+}
+
+func first(options map[string]*control.Deployment) *control.Deployment {
+	for _, d := range options {
+		return d
+	}
+	return nil
+}
+
+// newSession stands for the choice of the first model. The router names the
+// reason for that choice.
+const newSession = "new"
+
+// move is a possible change of the model.
+type move struct {
+	reason   string // empty: stay
+	to       []*control.Deployment
+	mode     string // overrides the mode that the client asked for
+	fresh    bool   // hand over the state of the task without the latest attempts
+	fallback *plan  // what to do when no candidate is better
+}
+
+// reasonToMove looks for a reason to choose a model for this request.
+func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deployment, current *control.Deployment, size int64, q router.Query) move {
+	s, st := c.session, &c.session.State.V
+	others := make([]*control.Deployment, 0, len(options))
+	for _, d := range options {
+		if d.ID != st.Rejected {
+			others = append(others, d)
+		}
+	}
+	if len(others) == 0 {
+		others = append(others, first(options))
+	}
+	switch {
+	case s.DeploymentID == "":
+		return move{to: others, reason: newSession}
+	case current == nil && c.want.models != nil && !c.want.models[s.ModelID]:
+		return move{to: others, reason: router.ReasonRequested}
+	case current == nil:
+		return move{to: others, reason: router.ReasonFailover}
+	case st.Rejected == current.ID:
+		if previous := options[st.Previous]; previous != nil {
+			others = []*control.Deployment{previous}
+		}
+		if len(others) == 1 && others[0] == current {
+			return move{}
+		}
+		return move{to: others, reason: router.ReasonRollback}
+	}
+	if c.want.models != nil || st.Canary > 0 {
+		return move{} // the client insists on this model, or it has only just taken over
+	}
+	stay := &plan{target: current, view: st.View, since: st.Since}
+	if _, stuck := continuity.Stuck(req.Messages); stuck && !st.Escalated {
+		if better := c.better(others, current, q); len(better) > 0 {
+			return move{to: better, reason: router.ReasonEscalation, mode: router.PreferSkill, fresh: true}
+		}
+	}
+	if time.Since(s.LastAt.Time) > c.Config.Routing.CacheLifetime && len(others) > 1 {
+		return move{to: others, reason: router.ReasonIdle, fallback: stay} // the prompt cache is gone, so a move is free
+	}
+	if q.Pressure >= highPressure {
+		cheaper := slices.DeleteFunc(others, func(d *control.Deployment) bool {
+			// A session goes on for about as long as it has lasted.
+			return d != current && !router.SwitchSaves(current.Price.V, d.Price.V, float64(size), 1500, 350, float64(s.Steps))
+		})
+		if len(cheaper) > 1 {
+			return move{to: cheaper, reason: router.ReasonBudget, mode: router.PreferCost, fallback: stay}
+		}
+	}
+	return move{}
+}
+
+// better returns the candidates that are expected to do clearly better at the
+// task than the current model.
+func (c *call) better(candidates []*control.Deployment, current *control.Deployment, q router.Query) []*control.Deployment {
+	expected := make(map[string]float64)
+	for _, s := range c.router.Score(q, c.weigh(candidates)) {
+		expected[s.DeploymentID] = s.Success
+	}
+	var out []*control.Deployment
+	for _, d := range candidates {
+		if expected[d.ID] > expected[current.ID]+clearlyBetter {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (c *call) weigh(list []*control.Deployment) []router.Candidate {
+	out := make([]router.Candidate, len(list))
+	for i, d := range list {
+		out[i] = router.Candidate{
+			DeploymentID: d.ID, ModelID: d.ModelID, Trial: d.Model.Lifecycle == catalog.Trial, Price: d.Price.V, Prior: d.Prior,
+			Context: d.ContextWindow, Loaded: d.Loaded, Latency: c.Pool.Seconds(d.ID),
+		}
+	}
+	return out
+}
+
+func (c *call) choose(list []*control.Deployment, q router.Query) (router.Choice, *control.Deployment) {
+	choice := c.router.Choose(q, c.weigh(list))
+	return choice, c.rules.Deployments[choice.Candidate.DeploymentID]
+}
+
+// expected guesses the size of the whole session from its first request, so
+// that models can be compared by what the task is going to cost.
+func expected(size, output int64, tools bool) router.Load {
+	if !tools {
+		return router.Load{In: size, Out: min(output, 800)}
+	}
+	const steps, growth, answer = 12, 1500, 350
+	in := steps*size + growth*steps*(steps-1)/2
+	return router.Load{In: in, Cached: in - size - growth*(steps-1), Out: steps * answer}
+}
+
+func (c *call) budgetPressure() float64 {
+	v, _ := c.pressure.Load(c.agent.ID)
+	p, _ := v.(float64)
+	return p
+}
+
+// dialect returns what a model needs to be different in a conversation.
+func dialect(card *catalog.Card) continuity.Dialect {
+	lab := card.Lab()
+	return continuity.Dialect{
+		Images:        slices.Contains(card.Inputs, "image"),
+		EmptyThoughts: lab == "deepseek" && card.Reasoning,
+		ShortCallIDs:  lab == "mistral" || lab == "mistralai",
+	}
+}
+
+// adopt makes a plan the state of the session after a server accepted it.
+func (c *call) adopt(p *plan) {
+	s, st := c.session, &c.session.State.V
+	st.View = p.view
+	if p.reason == "" {
+		return
+	}
+	scores := p.choice.Scores
+	d := &session.Decision{
+		ID: ids.New("dec"), At: store.Now(), SessionID: s.ID, AgentID: s.AgentID, Task: s.Task, Complexity: s.Complexity, Requested: c.want.name,
+		ModelID: p.target.ModelID, DeploymentID: p.target.ID, Previous: s.ModelID, Reason: p.reason, Propensity: cmp.Or(p.choice.Propensity, 1),
+		Candidates: store.JSON[any]{V: scores[:min(len(scores), keptScores)]}, Handoff: store.JSON[any]{V: p.report},
+	}
+	c.switched = s.ModelID != "" && s.ModelID != p.target.ModelID
+	if c.switched {
+		st.Canary, st.Previous = canaryAnswers, s.DeploymentID
+		switch p.reason {
+		case router.ReasonEscalation:
+			st.Escalated, c.abandoned = true, s.ModelID
+		case router.ReasonRollback:
+			st.Canary, st.Previous = 0, ""
+		}
+	}
+	if s.DeploymentID == "" {
+		st.Chosen = d.Propensity
+	}
+	st.Since, st.Decision, c.decision = p.since, d.ID, d
+	s.ModelID, s.DeploymentID = p.target.ModelID, p.target.ID
+}

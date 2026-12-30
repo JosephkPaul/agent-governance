@@ -3,6 +3,7 @@ package llm
 import (
 	"bufio"
 	"bytes"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"io"
@@ -128,9 +129,15 @@ type Assembler struct {
 // Add reads one chunk. The first result reports whether the chunk carries
 // usage only, which clients that did not ask for usage must not see.
 func (a *Assembler) Add(data []byte) (usageOnly bool, err error) {
-	var c Response
+	var c struct {
+		Response
+		Error jsontext.Value `json:"error"`
+	}
 	if err := json.Unmarshal(data, &c, lenient); err != nil {
 		return false, err
+	}
+	if c.Error.Kind() == '{' || c.Error.Kind() == '"' {
+		a.answer.Finish = "error" // servers report faults in the middle of a stream this way
 	}
 	if c.Usage != nil {
 		a.answer.Tokens, a.answer.Metered = c.Usage.Tokens(), true

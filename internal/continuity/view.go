@@ -146,31 +146,26 @@ func Capsule(messages []llm.Message) string {
 
 const (
 	coverageGoal   = 0.95
-	maxIdentifiers = 250
+	maxIdentifiers = 300
+	maxBackground  = 60 // of them, how many only tools mentioned
 )
 
 func capsuleFor(messages []llm.Message) string {
 	text := render(Extract(messages))
 	// Add the identifiers that the state does not mention yet, most important
-	// first, until the goal is exceeded with some reserve.
-	ids := identifiersIn(messages)
-	total, covered := 0.0, 0.0
-	var missing []identifier
-	for _, id := range ids {
-		total += id.weight
-		if strings.Contains(text, id.text) {
-			covered += id.weight
-		} else {
-			missing = append(missing, id)
-		}
-	}
+	// first.
 	var add []string
-	for _, id := range missing {
-		if covered >= (coverageGoal+0.02)*total || len(add) == maxIdentifiers {
+	seen := 0
+	for _, id := range identifiersIn(messages) {
+		if len(add) == maxIdentifiers || seen == maxBackground {
 			break
 		}
-		covered += id.weight
-		add = append(add, id.text)
+		if strings.Contains(text, id.text) {
+			continue
+		}
+		if add = append(add, id.text); !id.used() {
+			seen++
+		}
 	}
 	if len(add) > 0 {
 		text += "\n## Names and values used so far (exact spelling)\n" + strings.Join(add, "\n") + "\n"
@@ -305,7 +300,7 @@ var ErrNoFit = errors.New("the conversation cannot be moved to this model withou
 // decision.
 type Report struct {
 	Mode     string   `json:"mode"`
-	Coverage float64  `json:"coverage"` // share of names and values that arrived, by importance
+	Coverage float64  `json:"coverage"` // share of the names and values in use that arrived, by importance
 	Missing  []string `json:"missing,omitzero"`
 	Tokens   int64    `json:"tokens"`
 	Fits     bool     `json:"fits"`
@@ -361,6 +356,9 @@ func (f facts) check(presented []llm.Message, mode string, target Target, limit 
 	make(finder).in(text, func(id string) { arrived[id] = true })
 	total, covered := 0.0, 0.0
 	for _, id := range f.ids {
+		if !id.used() {
+			continue
+		}
 		total += id.weight
 		if arrived[id.text] || strings.Contains(text, id.text) {
 			covered += id.weight

@@ -158,6 +158,32 @@ func (r *Registry) List(ctx context.Context) ([]Agent, error) {
 	return store.Select[Agent](ctx, r.db, `SELECT `+store.Columns[Agent]()+` FROM agents ORDER BY created_at DESC, id DESC`)
 }
 
+// ValidKeys returns the keys of all agents that are neither revoked nor
+// expired.
+func (r *Registry) ValidKeys(ctx context.Context) ([]Key, error) {
+	return store.Select[Key](ctx, r.db, `SELECT `+store.Columns[Key]()+` FROM agent_keys WHERE revoked_at = 0 AND expires_at > ?`, store.Now())
+}
+
+// Touch records when agents and keys were last used.
+func (r *Registry) Touch(ctx context.Context, agents, keys map[string]time.Time) error {
+	if len(agents)+len(keys) == 0 {
+		return nil
+	}
+	return r.db.Tx(ctx, func(tx *store.Tx) error {
+		for id, at := range agents {
+			if _, err := tx.Exec(ctx, `UPDATE agents SET last_seen_at = ? WHERE id = ?`, store.At(at), id); err != nil {
+				return err
+			}
+		}
+		for id, at := range keys {
+			if _, err := tx.Exec(ctx, `UPDATE agent_keys SET last_used_at = ? WHERE id = ?`, store.At(at), id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // Revisions returns the approval history of an agent, newest first.
 func (r *Registry) Revisions(ctx context.Context, id string) ([]Revision, error) {
 	return store.Select[Revision](ctx, r.db, `SELECT * FROM agent_revisions WHERE agent_id = ? ORDER BY revision DESC`, id)

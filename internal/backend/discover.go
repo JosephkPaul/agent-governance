@@ -29,6 +29,8 @@ type offer struct {
 	context   int64
 	embedding bool
 	loaded    bool
+	images    bool
+	noTools   bool // the server says that the model cannot call tools
 }
 
 // probe is the result of asking one server.
@@ -97,7 +99,7 @@ func (m *Manager) ask(ctx context.Context, b *Backend) ([]offer, error) {
 			} `json:"meta"`
 		} `json:"data"`
 	}
-	if err := m.call(ctx, key, http.MethodGet, b.BaseURL+"/v1/models", nil, &list); err != nil {
+	if err := m.call(ctx, b, key, http.MethodGet, "/v1/models", nil, &list); err != nil {
 		return nil, err
 	}
 	offers := make([]offer, 0, len(list.Data))
@@ -113,7 +115,7 @@ func (m *Manager) askOllama(ctx context.Context, b *Backend, key string) ([]offe
 			Name string `json:"name"`
 		} `json:"models"`
 	}
-	if err := m.call(ctx, key, http.MethodGet, b.BaseURL+"/api/tags", nil, &tags); err != nil {
+	if err := m.call(ctx, b, key, http.MethodGet, "/api/tags", nil, &tags); err != nil {
 		return nil, err
 	}
 	var running struct {
@@ -122,7 +124,7 @@ func (m *Manager) askOllama(ctx context.Context, b *Backend, key string) ([]offe
 			Context int64  `json:"context_length"`
 		} `json:"models"`
 	}
-	if err := m.call(ctx, key, http.MethodGet, b.BaseURL+"/api/ps", nil, &running); err != nil {
+	if err := m.call(ctx, b, key, http.MethodGet, "/api/ps", nil, &running); err != nil {
 		return nil, err
 	}
 	offers := make([]offer, 0, len(tags.Models))
@@ -136,25 +138,27 @@ func (m *Manager) askOllama(ctx context.Context, b *Backend, key string) ([]offe
 		var show struct {
 			Capabilities []string `json:"capabilities"`
 		}
-		if err := m.call(ctx, key, http.MethodPost, b.BaseURL+"/api/show", map[string]string{"model": t.Name}, &show); err != nil {
+		if err := m.call(ctx, b, key, http.MethodPost, "/api/show", map[string]string{"model": t.Name}, &show); err != nil {
 			return nil, err
 		}
-		o.embedding = slices.Contains(show.Capabilities, "embedding") && !slices.Contains(show.Capabilities, "completion")
+		can := func(what string) bool { return slices.Contains(show.Capabilities, what) }
+		o.embedding, o.images = can("embedding") && !can("completion"), can("vision")
+		o.noTools = len(show.Capabilities) > 0 && !can("tools")
 		offers = append(offers, o)
 	}
 	return offers, nil
 }
 
-func (m *Manager) call(ctx context.Context, key, method, url string, in, out any) error {
+func (m *Manager) call(ctx context.Context, b *Backend, key, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
-		b, err := json.Marshal(in)
+		raw, err := json.Marshal(in)
 		if err != nil {
 			return err
 		}
-		body = bytes.NewReader(b)
+		body = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, b.BaseURL+path, body)
 	if err != nil {
 		return err
 	}
@@ -162,7 +166,11 @@ func (m *Manager) call(ctx context.Context, key, method, url string, in, out any
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := m.client.Do(req)
+	client := m.outside
+	if b.inside() {
+		client = m.inside
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -323,9 +331,16 @@ func (s *synchroniser) ensureModel(ctx context.Context, o offer, card *catalog.C
 		if o.embedding {
 			kind = catalog.Embedding
 		}
+		inputs := []string{"text"}
+		if o.images {
+			inputs = append(inputs, "image")
+		}
 		m := catalog.Model{
 			ID: id, Lifecycle: catalog.Available, Note: "Found on a model server. Set its licence to use it.",
-			Card: store.JSON[catalog.Card]{V: catalog.Card{ID: id, Name: o.name, Kind: kind, Context: o.context, Custom: true}}, AddedAt: store.Now(), UpdatedAt: store.Now(),
+			Card: store.JSON[catalog.Card]{V: catalog.Card{
+				ID: id, Name: o.name, Kind: kind, Context: o.context, Inputs: inputs, Tools: !o.noTools && !o.embedding, Custom: true,
+			}},
+			AddedAt: store.Now(), UpdatedAt: store.Now(),
 		}
 		s.models[id], s.changed = &m, true
 		return id, store.Insert(ctx, s.tx, "models", m)

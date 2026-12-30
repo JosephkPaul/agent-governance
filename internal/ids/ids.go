@@ -4,6 +4,7 @@ package ids
 import (
 	"crypto/rand"
 	"encoding/base32"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -31,4 +32,13 @@ func Secret(n int) string {
 		panic("ids: no entropy: " + err.Error())
 	}
 	return encoding.EncodeToString(b)
+}
+
+// Split separates a credential of the form "<id>_<secret>".
+func Split(credential string) (id, secret string, ok bool) {
+	i := strings.LastIndexByte(credential, '_')
+	if i <= 0 || i == len(credential)-1 {
+		return "", "", false
+	}
+	return credential[:i], credential[i+1:], true
 }

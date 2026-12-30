@@ -8,6 +8,7 @@ package tokens
 
 import (
 	"context"
+	"math"
 	"sync"
 	"unicode"
 	"unicode/utf8"
@@ -136,7 +137,7 @@ func (e *Estimator) Estimate(modelID string, c Counts, messages int) int64 {
 	for i, n := range c {
 		sum += w[i] * n
 	}
-	return int64(max(sum, 0))
+	return int64(math.Ceil(max(sum, 0)))
 }
 
 // Learn compares a request with the prompt tokens the backend counted.

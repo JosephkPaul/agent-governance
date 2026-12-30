@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"time"
@@ -39,6 +40,7 @@ type Config struct {
 type Gateway struct {
 	Listen    string   `yaml:"listen"`
 	PublicURL string   `yaml:"public_url"`
+	TLS       TLS      `yaml:"tls"`
 	Origins   []string `yaml:"allowed_origins"`
 	MaxBodyMB int64    `yaml:"max_body_mb"`
 	// OTLPExport forwards the platform's own spans to another collector.
@@ -49,6 +51,14 @@ type Gateway struct {
 type Admin struct {
 	Listen    string `yaml:"listen"`
 	PublicURL string `yaml:"public_url"`
+	TLS       TLS    `yaml:"tls"`
+}
+
+// TLS names the certificate and key files of a listener. Without them it
+// speaks plain HTTP, for use behind a proxy that adds TLS.
+type TLS struct {
+	Cert string `yaml:"cert_file"`
+	Key  string `yaml:"key_file"`
 }
 
 // Catalog controls where model metadata comes from.
@@ -66,6 +76,9 @@ type Routing struct {
 	CacheLifetime time.Duration `yaml:"cache_lifetime"`
 	// QualityFloor is the lowest expected success rate that "auto:cost" accepts.
 	QualityFloor float64 `yaml:"quality_floor"`
+	// Aliases maps model names that agents have built in, such as "gpt-*", to
+	// a model of the catalogue or to "auto". The longest match wins.
+	Aliases map[string]string `yaml:"aliases"`
 }
 
 // Tokens switches the request optimisations.
@@ -93,6 +106,9 @@ type Guard struct {
 	// CaptureContent stores prompts and answers with traces. Off by default,
 	// because traces are read by more people than the data was meant for.
 	CaptureContent bool `yaml:"capture_content"`
+	// StoreTaskState keeps the goal, constraints, and open steps of every
+	// session, encrypted, so that another agent of the team can take over.
+	StoreTaskState bool `yaml:"store_task_state"`
 }
 
 // Lifecycle sets the thresholds of the sprawl checks, in days.
@@ -101,12 +117,17 @@ type Lifecycle struct {
 	SuspendDays int `yaml:"suspend_idle_after_days"`
 	ReviewDays  int `yaml:"review_days"`
 	KeyDays     int `yaml:"key_days"`
+	// SecondPerson demands that somebody else approves what a person requests.
+	SecondPerson bool `yaml:"require_second_person"`
 }
 
 // Retention sets how long records are kept, in days.
 type Retention struct {
 	AuditDays int `yaml:"audit_days"`
 	TraceDays int `yaml:"trace_days"`
+	// CheckpointFile receives a copy of every signed audit checkpoint. Put it
+	// on storage that the database administrators cannot change.
+	CheckpointFile string `yaml:"checkpoint_file"`
 }
 
 // Backend is a server that runs models.
@@ -162,7 +183,7 @@ func Default() Config {
 			CacheLifetime: 10 * time.Minute, QualityFloor: 0.6,
 		},
 		Tokens:    Tokens{CompactJSON: true, CollapseLogs: true, MaxToolResult: 25_000, CompactAt: 80, KeepRecent: 10},
-		Limits:    Limits{RequestsPerMinute: 120, StepsPerSession: 500, RepeatedCalls: 5, Concurrency: 16},
+		Limits:    Limits{RequestsPerMinute: 240, StepsPerSession: 500, RepeatedCalls: 5, Concurrency: 16},
 		Guard:     Guard{RedactSecrets: true},
 		Lifecycle: Lifecycle{IdleDays: 30, SuspendDays: 90, ReviewDays: 180, KeyDays: 90},
 		Retain:    Retention{AuditDays: 190, TraceDays: 30},
@@ -170,12 +191,12 @@ func Default() Config {
 	}
 }
 
-// Load reads path on top of the defaults and then applies environment
+// Load reads file on top of the defaults and then applies environment
 // variables. A missing file is not an error, so that containers can be
 // configured with variables alone.
-func Load(path string) (Config, error) {
+func Load(file string) (Config, error) {
 	c := Default()
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(file)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -184,7 +205,7 @@ func Load(path string) (Config, error) {
 		dec := yaml.NewDecoder(bytes.NewReader(raw))
 		dec.KnownFields(true) // a misspelt security setting must not be ignored
 		if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
-			return c, fmt.Errorf("parse %s: %w", path, err)
+			return c, fmt.Errorf("parse %s: %w", file, err)
 		}
 	}
 	for name, dst := range map[string]*string{
@@ -223,6 +244,13 @@ func (c *Config) validate() error {
 	share("routing.trial_share", c.Routing.TrialShare)
 	share("routing.quality_floor", c.Routing.QualityFloor)
 	check(c.Gateway.MaxBodyMB > 0, "gateway.max_body_mb must be positive")
+	for name, t := range map[string]TLS{"gateway.tls": c.Gateway.TLS, "admin.tls": c.Admin.TLS} {
+		check((t.Cert == "") == (t.Key == ""), "%s needs both cert_file and key_file", name)
+	}
+	for pattern := range c.Routing.Aliases {
+		_, err := path.Match(pattern, "x")
+		check(err == nil, "routing.aliases: %q is not a valid pattern", pattern)
+	}
 	check(c.Tokens.CompactAt >= 20 && c.Tokens.CompactAt <= 95, "tokens.compact_at_percent must be between 20 and 95")
 	check(c.Tokens.KeepRecent >= 1, "tokens.keep_recent_steps must be at least 1")
 	check(c.Retain.AuditDays >= 0 && c.Retain.TraceDays >= 1, "retention must keep traces for at least one day")
