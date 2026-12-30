@@ -73,7 +73,7 @@ func TestLeaseHasOneHolder(t *testing.T) {
 			holder string
 			want   bool
 		}{{"a", true}, {"b", false}, {"a", true}} {
-			got, err := db.Lease(ctx, "sweep", step.holder, time.Minute)
+			got, err := db.Lease(ctx, "sweep", step.holder, 0, time.Minute)
 			if err != nil || got != step.want {
 				t.Fatalf("lease by %s: got %v, %v; want %v", step.holder, got, err, step.want)
 			}
@@ -81,8 +81,27 @@ func TestLeaseHasOneHolder(t *testing.T) {
 		if err := db.EndLease(ctx, "sweep", "a", errors.New("failed")); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := db.Lease(ctx, "sweep", "b", time.Minute); err != nil || !got {
-			t.Fatalf("lease after release: got %v, %v", got, err)
+		if got, err := db.Lease(ctx, "sweep", "b", time.Hour, time.Minute); err != nil || !got {
+			t.Fatalf("a job that failed may run again at once, got %v, %v", got, err)
+		}
+		if err := db.EndLease(ctx, "sweep", "b", nil); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.Lease(ctx, "sweep", "a", time.Hour, time.Minute); err != nil || got {
+			t.Fatalf("a job that has just run must wait for its interval, got %v, %v", got, err)
+		}
+	})
+}
+
+func TestDatabaseAcceptsOneMasterKey(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		for _, step := range []struct {
+			digest string
+			want   error
+		}{{"one", nil}, {"one", nil}, {"two", store.ErrKey}} {
+			if err := db.BindKey(t.Context(), step.digest); !errors.Is(err, step.want) {
+				t.Fatalf("key %s: got %v, want %v", step.digest, err, step.want)
+			}
 		}
 	})
 }

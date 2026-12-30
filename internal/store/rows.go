@@ -26,7 +26,7 @@ func Select[T any](ctx context.Context, q Queryer, query string, args ...any) ([
 		return nil, err
 	}
 	fields := fieldsOf(reflect.TypeFor[T]())
-	index := make([]int, len(cols))
+	index := make([][]int, len(cols))
 	for i, c := range cols {
 		f, ok := fields.byColumn[c]
 		if !ok {
@@ -40,7 +40,7 @@ func Select[T any](ctx context.Context, q Queryer, query string, args ...any) ([
 		var row T
 		v := reflect.ValueOf(&row).Elem()
 		for i, f := range index {
-			dest[i] = v.Field(f).Addr().Interface()
+			dest[i] = v.FieldByIndex(f).Addr().Interface()
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("store: scan %s: %w", reflect.TypeFor[T](), err)
@@ -114,7 +114,7 @@ func insert[T any](ctx context.Context, q Queryer, table, suffix string, rows []
 		for _, row := range rows[:n] {
 			v := reflect.ValueOf(row)
 			for _, f := range fields.index {
-				args = append(args, v.Field(f).Interface())
+				args = append(args, v.FieldByIndex(f).Interface())
 			}
 		}
 		query := head + strings.TrimSuffix(strings.Repeat(marks+", ", n), ", ") + suffix
@@ -133,8 +133,8 @@ func Columns[T any]() string {
 
 type fieldSet struct {
 	columns  []string
-	index    []int
-	byColumn map[string]int
+	index    [][]int
+	byColumn map[string][]int
 }
 
 var fieldCache sync.Map // reflect.Type -> *fieldSet
@@ -143,12 +143,12 @@ func fieldsOf(t reflect.Type) *fieldSet {
 	if cached, ok := fieldCache.Load(t); ok {
 		return cached.(*fieldSet)
 	}
-	fs := &fieldSet{byColumn: make(map[string]int)}
-	for i := range t.NumField() {
-		if col := t.Field(i).Tag.Get("db"); col != "" && col != "-" {
+	fs := &fieldSet{byColumn: make(map[string][]int)}
+	for _, f := range reflect.VisibleFields(t) { // includes the fields of embedded structs
+		if col := f.Tag.Get("db"); col != "" && col != "-" {
 			fs.columns = append(fs.columns, col)
-			fs.index = append(fs.index, i)
-			fs.byColumn[col] = i
+			fs.index = append(fs.index, f.Index)
+			fs.byColumn[col] = f.Index
 		}
 	}
 	if len(fs.columns) == 0 {

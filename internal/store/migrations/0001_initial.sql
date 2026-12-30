@@ -9,9 +9,10 @@ CREATE TABLE control (
   halted        BOOLEAN NOT NULL,
   halted_by     TEXT NOT NULL,
   halted_reason TEXT NOT NULL,
-  halted_at     BIGINT NOT NULL
+  halted_at     BIGINT NOT NULL,
+  key_check     TEXT NOT NULL
 );
-INSERT INTO control (id, version, halted, halted_by, halted_reason, halted_at) VALUES (1, 1, FALSE, '', '', 0);
+INSERT INTO control (id, version, halted, halted_by, halted_reason, halted_at, key_check) VALUES (1, 1, FALSE, '', '', 0, '');
 
 -- People who use the dashboard and the admin API.
 CREATE TABLE users (

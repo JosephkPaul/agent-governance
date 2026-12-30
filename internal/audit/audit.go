@@ -14,6 +14,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -228,6 +229,31 @@ func List(ctx context.Context, q store.Queryer, f Filter) ([]Row, error) {
 	args = append(args, cmp.Or(f.Limit, 100))
 	return store.Select[Row](ctx, q, `SELECT `+store.Columns[Row]()+` FROM audit_events WHERE `+
 		strings.Join(where, " AND ")+` ORDER BY seq DESC LIMIT ?`, args...)
+}
+
+// Export writes every event since a point in time to w, one JSON object per
+// line and oldest first. A line is exactly the text that the event's leaf hash
+// was computed from, so an auditor can check it without this program.
+func Export(ctx context.Context, q store.Queryer, w io.Writer, since store.Time) error {
+	const page = 1000
+	for last := int64(-1); ; {
+		rows, err := store.Select[struct {
+			Seq    int64  `db:"seq"`
+			Record string `db:"record"`
+		}](ctx, q, `SELECT seq, record FROM audit_events WHERE seq > ? AND at >= ? ORDER BY seq LIMIT ?`, last, since, page)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if _, err := io.WriteString(w, r.Record+"\n"); err != nil {
+				return err
+			}
+			last = r.Seq
+		}
+		if len(rows) < page {
+			return nil
+		}
+	}
 }
 
 // Prune deletes events older than the cut-off. Their hashes stay, so the rest
