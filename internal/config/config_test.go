@@ -3,9 +3,13 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func write(t *testing.T, body string) string {
@@ -40,6 +44,34 @@ func TestLoadAcceptsMissingAndEmptyFile(t *testing.T) {
 	for _, path := range []string{filepath.Join(t.TempDir(), "none.yaml"), write(t, "")} {
 		if _, err := Load(path); err != nil {
 			t.Errorf("Load(%s): %v", path, err)
+		}
+	}
+}
+
+// The example must name every setting with its default value, so that it can
+// serve as the reference.
+func TestExampleShowsTheDefaults(t *testing.T) {
+	got, err := Load(write(t, Example))
+	if err != nil || len(got.Backends) != 1 {
+		t.Fatalf("the example does not load: %+v, %v", got.Backends, err)
+	}
+	all := regexp.MustCompile(`(?m)^( *)#(\S)`).ReplaceAllString(Example, "$1$2")
+	if got, err = Load(write(t, all)); err != nil {
+		t.Fatal(err)
+	}
+	got.Backends, got.Servers = nil, nil
+	want := Default()
+	want.Gateway.Origins, want.Routing.Aliases = []string{}, map[string]string{}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the example differs from the defaults:\n%+v\n%+v", got, want)
+	}
+	raw, err := yaml.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range regexp.MustCompile(`(?m)^ *([a-z_]+):`).FindAllStringSubmatch(string(raw), -1) {
+		if !strings.Contains(all, name[1]+":") {
+			t.Errorf("the example does not mention %s", name[1])
 		}
 	}
 }

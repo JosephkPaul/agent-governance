@@ -76,8 +76,8 @@ func Open(ctx context.Context, cfg config.Config, version string, dashboard fs.F
 	if a.DB, err = store.Open(ctx, cfg.Database); err != nil {
 		return nil, err
 	}
-	if err := a.DB.BindKey(ctx, keys.Digest([]byte("database"))); err != nil {
-		return nil, fmt.Errorf("%w. Restore the key file %s or set %s", err, cfg.KeyFile, MasterKey)
+	if err := Bind(ctx, a.DB, keys); err != nil {
+		return nil, err
 	}
 	if created {
 		log.Warn("a new master key was created. Keep a copy in a safe place: without it, stored credentials cannot be read", "file", cfg.KeyFile)
@@ -113,6 +113,14 @@ func Open(ctx context.Context, cfg config.Config, version string, dashboard fs.F
 		return nil, err
 	}
 	return a, a.handlers(version, dashboard)
+}
+
+// Bind makes sure that a database and a master key belong together.
+func Bind(ctx context.Context, db *store.DB, keys *secrets.Keyring) error {
+	if err := db.BindKey(ctx, keys.Digest([]byte("database"))); err != nil {
+		return fmt.Errorf("%w. Restore the key file, or set the variable %s", err, MasterKey)
+	}
+	return nil
 }
 
 func days(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }

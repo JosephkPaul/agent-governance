@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -12,10 +13,16 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 )
+
+// Example is a commented configuration file with all settings.
+//
+//go:embed example.yaml
+var Example string
 
 // Config is the complete configuration. Every field has a safe default, so an
 // empty file is valid.
@@ -221,6 +228,8 @@ func Load(file string) (Config, error) {
 			*dst = v
 		}
 	}
+	c.Gateway.PublicURL = strings.TrimRight(c.Gateway.PublicURL, "/")
+	c.Admin.PublicURL = strings.TrimRight(c.Admin.PublicURL, "/")
 	return c, c.validate()
 }
 
@@ -254,7 +263,7 @@ func (c *Config) validate() error {
 	check(c.Tokens.CompactAt >= 20 && c.Tokens.CompactAt <= 95, "tokens.compact_at_percent must be between 20 and 95")
 	check(c.Tokens.KeepRecent >= 1, "tokens.keep_recent_steps must be at least 1")
 	check(c.Retain.AuditDays >= 0 && c.Retain.TraceDays >= 1, "retention must keep traces for at least one day")
-	check(c.Catalog.Interval == 0 || c.Catalog.Interval >= time.Minute, "catalog.interval must be 0 (off) or at least 1m")
+	check(c.Catalog.Interval == 0 || c.Catalog.Interval >= time.Minute, "catalog.interval must be 0s (off) or at least 1m")
 	check(slices.Contains([]string{"debug", "info", "warn", "error"}, c.LogLevel), "log_level must be debug, info, warn, or error")
 	for name, v := range map[string]string{"gateway.public_url": c.Gateway.PublicURL, "admin.public_url": c.Admin.PublicURL} {
 		check(validURL(v), "%s must be an http(s) URL", name)

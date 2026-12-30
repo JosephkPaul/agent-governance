@@ -1,0 +1,96 @@
+# Configuration of Agent Governance.
+#
+# Everything here is optional. Lines without a space after the "#" show the
+# default value of a setting; remove the "#" to change it.
+
+# Where models run. Any number of servers can be listed. New models on them are
+# found by themselves. Servers can also be added in the dashboard.
+backends:
+  - name: ollama
+    kind: ollama                       # ollama, or openai for vLLM, SGLang, llama.cpp, LM Studio, and hosted providers
+    url: http://localhost:11434
+  # - name: gpu-cluster
+  #   kind: openai
+  #   url: https://vllm.internal.example/v1
+  #   api_key_env: VLLM_API_KEY        # name of the variable that holds the key
+  #   self_hosted: true                # rules can keep sensitive work on own machines
+  #   max_concurrency: 32
+  #   models:                          # only where the price or the name needs help
+  #     - {name: my-qwen, catalog_id: alibaba/qwen3.6-27b, price_in: 0.10, price_out: 0.40}
+
+# Where tools come from. Servers with a URL can also be added in the dashboard;
+# servers that start a command can only be listed here.
+mcp_servers: []
+  # - name: github
+  #   url: https://api.githubcopilot.com/mcp/
+  #   token_env: GITHUB_TOKEN
+  # - name: files
+  #   command: [npx, -y, "@modelcontextprotocol/server-filesystem", /srv/shared]
+  #   trust_tools: false               # true approves the tools found at first contact
+
+#database: "sqlite:./data/agentgov.db" # or postgres://user:password@host/agentgov for several processes
+#key_file: "./data/master.key"         # created at the first start; keep a copy
+#log_level: info                       # debug, info, warn, or error
+
+# The address that agents use.
+#gateway:
+  #listen: 127.0.0.1:8080
+  #public_url: http://localhost:8080
+  #max_body_mb: 20
+  #allowed_origins: []                 # web pages that may call the gateway, such as https://app.example
+  #otlp_export: ""                     # send traces on, such as http://otel-collector:4318/v1/traces
+  #tls: {cert_file: "", key_file: ""}
+
+# The address of the dashboard and the admin API.
+#admin:
+  #listen: 127.0.0.1:8081
+  #public_url: http://localhost:8081
+  #tls: {cert_file: "", key_file: ""}
+
+# The catalogue of open models, with licences, prices, and benchmark results.
+#catalog:
+  #url: https://models.dev/catalog.json
+  #interval: 6h                        # 0s switches updates off
+
+#routing:
+  #cost_weight: 0.3                    # how much a lower price counts against quality, 0 to 1
+  #latency_weight: 0.1
+  #explore: 0.05                       # share of new sessions that try another model, to keep learning
+  #trial_share: 0.05                   # share of low-risk sessions for models in trial
+  #quality_floor: 0.6                  # lowest expected success rate that "auto:cost" accepts
+  #cache_lifetime: 10m                 # how long model servers keep a prompt cache
+  #aliases: {}                         # names that agents have built in, such as {"gpt-*": auto}
+
+# Measures that save tokens.
+#tokens:
+  #compact_json: true
+  #collapse_logs: true
+  #max_tool_result_tokens: 25000
+  #compact_at_percent: 80              # shorten a conversation when it fills this much of the context window
+  #keep_recent_steps: 10
+  #cache_identical_requests: false
+
+# Protection against agents that run away.
+#limits:
+  #requests_per_minute: 240            # per agent
+  #concurrent_requests: 16             # per agent
+  #steps_per_session: 500
+  #repeated_calls: 5                   # identical tool calls in a row
+
+#guard:
+  #redact_secrets: true                # passwords and keys never reach a model
+  #redact_personal_data: false
+  #capture_content: false              # keep prompts and answers with the traces
+  #store_task_state: false             # keep goals and open steps (encrypted), so that another agent can take over
+
+#lifecycle:
+  #idle_days: 30                       # report agents that nobody used for this long
+  #suspend_idle_after_days: 90
+  #review_days: 180                    # every agent is reviewed again after this time
+  #key_days: 90
+  #require_second_person: false        # nobody approves their own request
+
+#retention:
+  #audit_days: 190
+  #trace_days: 30
+  #checkpoint_file: ""                 # copy of the signed audit checkpoints, on storage that nobody can change

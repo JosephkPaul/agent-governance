@@ -83,10 +83,8 @@ type Agent struct {
 // Blocked returns why the agent may not call anything, or "".
 func (a *Agent) Blocked() string {
 	switch {
-	case a.Containment == Suspended:
-		return "the agent is suspended"
-	case a.Containment == Retired:
-		return "the agent is retired"
+	case a.Containment == Suspended, a.Containment == Retired:
+		return strings.TrimSuffix("the agent is "+a.Containment+": "+a.ContainmentReason, ": ")
 	case a.Approval != Approved:
 		return "the agent is not approved yet"
 	}
