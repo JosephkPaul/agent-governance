@@ -85,7 +85,7 @@ client = OpenAI(base_url="http://localhost:8080/v1", api_key=os.environ["AGENTGO
 answer = client.chat.completions.create(model="auto", messages=[{"role": "user", "content": "…"}])
 ```
 
-Tools come from `http://localhost:8080/mcp` with the same key, for every MCP client. [Getting started](docs/getting-started.md#6-connect-the-agent) has examples for the Anthropic library, the OpenAI Agents SDK, LangChain, OpenCode, Codex CLI, and Claude Code.
+Tools come from `http://localhost:8080/mcp` with the same key, for every MCP client. [Getting started](docs/getting-started.md#6-connect-the-agent) has examples for the libraries of OpenAI and Anthropic, the OpenAI Agents SDK, LangChain, OpenCode, and Codex CLI.
 
 ## What it runs on
 

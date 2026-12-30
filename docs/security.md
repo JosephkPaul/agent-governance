@@ -179,4 +179,4 @@ The tables show which feature helps with which requirement. They are our own rea
 | Findings about idle agents, and retirement | GOVERN 1.7 | A.6.2.6 | |
 | Reviewed tools and checked licences | GOVERN 6.1 | A.10.2 to A.10.4 | |
 
-The duties for high-risk systems of the EU AI Act apply from 2 December 2027 (Annex III) and 2 August 2028 (Annex I), after [Regulation (EU) 2026/1744](https://eur-lex.europa.eu/eli/reg/2026/1744/oj) moved the dates. The references to ISO/IEC 42001 rest on published secondary sources, because the standard itself is not free. Sources are in [research.md](research.md).
+The duties for high-risk systems of the EU AI Act apply [from 2 December 2027](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-113) (Annex III) and 2 August 2028 (Annex I), after [Regulation (EU) 2026/1744](https://eur-lex.europa.eu/eli/reg/2026/1744/oj) moved the dates. The references to ISO/IEC 42001 rest on published secondary sources, because the standard itself is not free. Sources are in [research.md](research.md).

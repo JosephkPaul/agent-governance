@@ -69,7 +69,7 @@ curl https://agents.example.org/v1/outcomes \
 | `judge` | another model's rating | 0.3 |
 | `behaviour` | how the session ended (derived by the platform) | 0.1 |
 
-The weights follow published findings: checks that do not depend on opinion are worth the most, and models that rate models agree with the truth only a little better than chance. A judge can break a tie. It cannot outvote a test.
+The weights are our judgement, guided by [published findings](research.md#which-model-for-which-task): checks that do not depend on opinion are worth the most, and models that rate the work of models are often wrong. A judge can break a tie. It cannot outvote a test.
 
 ### Which model is best for each task
 
