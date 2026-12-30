@@ -212,7 +212,7 @@ func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked i
 	return p, nil
 }
 
-// meterStream passes a stream on unchanged and reads the usage from it.
+// meterStream passes a stream on unchanged and reads what has to be recorded.
 func (c *call) meterStream(ctx context.Context, body io.Reader) error {
 	c.headers()
 	h := c.w.Header()
@@ -258,7 +258,7 @@ func (c *call) meterStream(ctx context.Context, body io.Reader) error {
 			last = last[:0]
 		}
 	}
-	res := result{id: meter.ID, used: meter.Tokens(), metered: meter.Metered, first: first}
+	res := result{id: meter.ID, calls: meter.Calls, used: meter.Tokens(), metered: meter.Metered, first: first}
 	if ctx.Err() != nil {
 		problem = context.Cause(ctx)
 	}
@@ -287,7 +287,7 @@ func final(e llm.Event) bool {
 	return e.Name == "message_stop" || e.Name == "response.completed" || e.Name == "response.failed" || e.Name == "response.incomplete" || e.Done()
 }
 
-// meterBody passes a complete answer on unchanged and reads the usage from it.
+// meterBody does the same with an answer in one piece.
 func (c *call) meterBody(ctx context.Context, resp *http.Response, from io.Reader) error {
 	body, err := io.ReadAll(io.LimitReader(from, maxAnswer))
 	if err != nil {
@@ -299,7 +299,7 @@ func (c *call) meterBody(ctx context.Context, resp *http.Response, from io.Reade
 	if err := meter.Body(body); err != nil {
 		res.failed = err.Error()
 	}
-	res.id, res.used, res.metered = meter.ID, meter.Tokens(), meter.Metered
+	res.id, res.calls, res.used, res.metered = meter.ID, meter.Calls, meter.Tokens(), meter.Metered
 	switch {
 	case resp.StatusCode != http.StatusOK:
 		res.failed, res.metered = "the model server answered "+resp.Status, true

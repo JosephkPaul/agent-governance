@@ -20,6 +20,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/budget"
 	"github.com/JosephkPaul/agent-governance/internal/catalog"
 	"github.com/JosephkPaul/agent-governance/internal/config"
+	"github.com/JosephkPaul/agent-governance/internal/control"
 	"github.com/JosephkPaul/agent-governance/internal/control/controltest"
 	"github.com/JosephkPaul/agent-governance/internal/identity"
 	"github.com/JosephkPaul/agent-governance/internal/learn"
@@ -619,10 +620,13 @@ func TestPassThrough(t *testing.T) {
 	}
 
 	m.respond(func(llm.Request) (int, string) {
-		return 200, `{"id":"resp_1","status":"completed","usage":{"input_tokens":20,"output_tokens":5}}`
+		return 200, `{"id":"resp_1","status":"completed","output":[{"type":"function_call","name":"look","arguments":"{ \"id\": 1 }"}],"usage":{"input_tokens":20,"output_tokens":5}}`
 	})
 	resp, _ = p.post("/v1/responses", `{"model":"auto","input":"Hi"}`)
 	first := p.session(resp)
+	if calls := first.State.V.Calls; len(calls) != 1 || calls[0] != session.CallDigest("look", `{"id":1}`) {
+		t.Errorf("the tool gateway cannot tell which session a call belongs to, got %v", calls)
+	}
 	resp, _ = p.post("/v1/responses", `{"model":"auto","previous_response_id":"resp_1","input":"More"}`)
 	if second := p.session(resp); second.ID != first.ID || second.Steps != 2 {
 		t.Errorf("the second request refers to the first answer, got session %s with %d steps", second.ID, second.Steps)
@@ -641,6 +645,18 @@ func TestPassThrough(t *testing.T) {
 	}
 	if _, body := p.post("/v1/messages/count_tokens", `{"model":"auto","messages":[{"role":"user","content":"Hello there"}]}`); !strings.Contains(body, "input_tokens") {
 		t.Errorf("got %s", body)
+	}
+}
+
+func TestManagedToolHasAnyPrefix(t *testing.T) {
+	c := &call{rules: &control.Snapshot{Tools: map[string]*control.Tool{"shop__get_order": {}}}}
+	for name, want := range map[string]bool{
+		"shop__get_order": true, "mcp__company__shop__get_order": true, "company_shop__get_order": true, "company-shop__get_order": true,
+		"workshop__get_order": false, "shop__get_orders": false, "get_order": false, "": false,
+	} {
+		if got := c.managedTool(name) != nil; got != want {
+			t.Errorf("%q: got %v, want %v", name, got, want)
+		}
 	}
 }
 

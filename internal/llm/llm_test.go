@@ -4,6 +4,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -139,5 +140,49 @@ func TestMeter(t *testing.T) {
 	m = NewMeter(EmbeddingsAPI)
 	if err := m.Body([]byte(`{"data":[],"usage":{"prompt_tokens":7,"total_tokens":7}}`)); err != nil || m.Tokens().In != 7 {
 		t.Errorf("embeddings: got %+v, %v", m.Tokens(), err)
+	}
+}
+
+func TestMeterNotesToolCalls(t *testing.T) {
+	want := []FunctionCall{{"list", "{}"}, {"read", `{"path":"a.txt"}`}}
+	for name, answer := range map[string]struct {
+		api    API
+		events []string // a single one is a complete answer
+	}{
+		"responses": {ResponsesAPI, []string{`{"id":"r","output":[{"type":"reasoning","summary":[]},{"type":"function_call","name":"list","arguments":"{}"},{"type":"function_call","name":"read","arguments":"{\"path\":\"a.txt\"}"}]}`}},
+		"responses, streamed": {ResponsesAPI, []string{
+			`{"type":"response.output_item.added","item":{"type":"function_call","name":"list","arguments":""}}`,
+			`{"type":"response.function_call_arguments.delta","delta":"{}"}`,
+			`{"type":"response.output_item.done","item":{"type":"function_call","name":"list","arguments":"{}"}}`,
+			`{"type":"response.output_item.done","item":{"type":"function_call","name":"read","arguments":"{\"path\":\"a.txt\"}"}}`,
+		}},
+		"messages": {MessagesAPI, []string{`{"content":[{"type":"text","text":"Ok"},{"type":"tool_use","name":"list","input":{}},{"type":"tool_use","name":"read","input":{"path":"a.txt"}}]}`}},
+		"messages, streamed": {MessagesAPI, []string{
+			`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Ok"}}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"list","input":{}}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","name":"read","input":{}}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"a.txt\"}"}}`,
+		}},
+	} {
+		m := NewMeter(answer.api)
+		if len(answer.events) == 1 {
+			if err := m.Body([]byte(answer.events[0])); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			for _, e := range answer.events {
+				m.Event(Event{Data: []byte(e)})
+			}
+		}
+		if !slices.Equal(m.Calls, want) {
+			t.Errorf("%s: got %+v", name, m.Calls)
+		}
+	}
+	m := NewMeter(EmbeddingsAPI)
+	if err := m.Body([]byte(`{"content":"text","output":"text"}`)); err != nil || len(m.Calls) != 0 {
+		t.Errorf("got %+v, %v", m.Calls, err)
 	}
 }

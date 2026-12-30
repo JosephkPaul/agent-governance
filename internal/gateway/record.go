@@ -20,7 +20,8 @@ import (
 // result is how a call ended.
 type result struct {
 	answer  *llm.Answer // nil for APIs whose content is passed through
-	id      string      // of the answer, if the API has one
+	id      string      // of such an answer
+	calls   []llm.FunctionCall
 	used    llm.Tokens
 	metered bool // the server reported the usage
 	first   time.Time
@@ -116,17 +117,18 @@ func (c *call) updateState(res result, req *llm.Request) {
 	if res.failed != "" {
 		return
 	}
-	if res.answer == nil {
-		st.Last = res.id
-		return
-	}
-	st.Last, st.Calls = session.AnswerDigest(&res.answer.Message), nil
-	for _, call := range res.answer.Message.ToolCalls {
-		name := call.Function.Name
-		if t := c.managedTool(name); t != nil {
-			name = t.Public
+	if res.answer != nil {
+		res.id = session.AnswerDigest(&res.answer.Message)
+		for _, call := range res.answer.Message.ToolCalls {
+			res.calls = append(res.calls, call.Function)
 		}
-		st.Calls = append(st.Calls, session.CallDigest(name, call.Function.Arguments))
+	}
+	st.Last, st.Calls = res.id, nil
+	for _, call := range res.calls {
+		if t := c.managedTool(call.Name); t != nil {
+			call.Name = t.Public
+		}
+		st.Calls = append(st.Calls, session.CallDigest(call.Name, call.Arguments))
 	}
 	if req == nil {
 		return

@@ -220,21 +220,18 @@ func (c *call) inspect(results []llm.ToolResult, failures map[string]string) {
 }
 
 // managedTool returns the tool of the tool gateway behind a name. Clients put
-// their own prefix in front of the names of MCP tools.
+// their own prefix in front of the names of MCP tools, and each does it in
+// another way.
 func (c *call) managedTool(name string) *control.Tool {
-	if t := c.rules.Tools[name]; t != nil {
-		return t
-	}
-	for i := 0; ; {
-		n := strings.Index(name[i:], "__")
-		if n < 0 {
-			return nil
+	for i := range len(name) {
+		if i > 0 && !strings.ContainsRune("_-.:/", rune(name[i-1])) {
+			continue
 		}
-		i += n + 2
 		if t := c.rules.Tools[name[i:]]; t != nil {
 			return t
 		}
 	}
+	return nil
 }
 
 // deny records a refusal and returns it.

@@ -128,13 +128,33 @@ type genericUsage struct {
 	PromptTokens int64 `json:"prompt_tokens"`
 }
 
-// Meter reads the usage of a pass-through answer.
+// Meter reads the usage of a pass-through answer, and which tools it asks for.
 type Meter struct {
 	api     API
 	usage   genericUsage
 	ID      string // of the answer, which a later request may refer to
+	Calls   []FunctionCall
 	Metered bool
 	Failed  bool
+}
+
+// genericItem is a part of an answer: a tool call has the type function_call
+// in the Responses API, and tool_use in the Messages API.
+type genericItem struct {
+	Type      string         `json:"type"`
+	Name      string         `json:"name"`
+	Arguments string         `json:"arguments"`
+	Input     jsontext.Value `json:"input"`
+}
+
+func (m *Meter) item(i *genericItem) {
+	switch {
+	case i == nil:
+	case i.Type == "function_call":
+		m.Calls = append(m.Calls, FunctionCall{i.Name, i.Arguments})
+	case i.Type == "tool_use":
+		m.Calls = append(m.Calls, FunctionCall{i.Name, string(i.Input)})
+	}
 }
 
 // NewMeter returns a meter for one answer.
@@ -153,15 +173,25 @@ func (m *Meter) Tokens() Tokens {
 // Body reads a complete, non-streamed answer.
 func (m *Meter) Body(body []byte) error {
 	var r struct {
-		ID     string        `json:"id"`
-		Usage  *genericUsage `json:"usage"`
-		Status string        `json:"status"`
+		ID      string         `json:"id"`
+		Usage   *genericUsage  `json:"usage"`
+		Status  string         `json:"status"`
+		Output  jsontext.Value `json:"output"`
+		Content jsontext.Value `json:"content"`
 	}
 	if err := json.Unmarshal(body, &r, lenient); err != nil {
 		return errors.New("the backend sent an answer that is not JSON")
 	}
 	m.ID, m.Failed = r.ID, r.Status == "failed"
 	m.merge(r.Usage)
+	for _, list := range []jsontext.Value{r.Output, r.Content} {
+		var items []genericItem
+		if list.Kind() == '[' && json.Unmarshal(list, &items, lenient) == nil {
+			for _, i := range items {
+				m.item(&i)
+			}
+		}
+	}
 	return nil
 }
 
@@ -177,6 +207,11 @@ func (m *Meter) Event(e Event) {
 		Message *struct {
 			Usage *genericUsage `json:"usage"`
 		} `json:"message"`
+		Item  *genericItem `json:"item"`
+		Block *genericItem `json:"content_block"`
+		Delta struct {
+			PartialJSON string `json:"partial_json"`
+		} `json:"delta"`
 	}
 	if json.Unmarshal(e.Data, &ev, lenient) != nil {
 		return
@@ -184,6 +219,17 @@ func (m *Meter) Event(e Event) {
 	switch ev.Type {
 	case "error", "response.failed":
 		m.Failed = true
+	case "response.output_item.done":
+		m.item(ev.Item)
+	case "content_block_start":
+		if ev.Block != nil {
+			ev.Block.Input = nil // it follows in pieces
+		}
+		m.item(ev.Block)
+	case "content_block_delta":
+		if n := len(m.Calls); n > 0 {
+			m.Calls[n-1].Arguments += ev.Delta.PartialJSON
+		}
 	}
 	m.merge(ev.Usage)
 	if ev.Response != nil {
