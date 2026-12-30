@@ -153,11 +153,15 @@ func TestFirstAccountNeedsTheSetupCode(t *testing.T) {
 
 func TestSignInIsLimited(t *testing.T) {
 	p := newPlatform(t, storetest.Open(t))
-	p.as(identity.Viewer)
+	viewer := p.as(identity.Viewer)
 	stranger := &person{platform: p}
-	for range attemptsPerPair {
+	for range attemptsPerPair - 1 {
 		stranger.do(401, "POST", "/login", fields{"email": "viewer@example.org", "password": "wrong"}, nil)
 	}
+	// Whoever holds a session cannot use it to guess the password either.
+	change := fields{"current": "wrong", "new": "another long password"}
+	viewer.do(400, "POST", "/me/password", change, nil)
+	viewer.do(429, "POST", "/me/password", change, nil)
 	stranger.do(429, "POST", "/login", fields{"email": "viewer@example.org", "password": password}, nil)
 	if n := len(p.Events("person.login_failed")); n != attemptsPerPair {
 		t.Fatalf("%d failed attempts in the audit log, want %d", n, attemptsPerPair)

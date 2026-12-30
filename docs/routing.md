@@ -59,7 +59,7 @@ curl https://agents.example.org/v1/outcomes \
   -d '{"session": "ses_…", "tier": "verified", "source": "ci", "passed": true}'
 ```
 
-`session` is the value of the header `X-Agentgov-Session`, or the name that the client gave the session itself.
+`session` is the value of the header `X-Agentgov-Session`, or the name that the client gave the session itself. The platform takes the tier at its word, so let the check report its own result, and not the model its opinion about its work.
 
 | Tier | Example | Weight |
 |---|---|---|

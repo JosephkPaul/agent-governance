@@ -26,8 +26,10 @@ func (a *API) account(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		if _, _, err := a.People.Login(r.Context(), r.user.Email, in.Current); err != nil {
+		if _, _, err := a.check(r.Request, r.user.Email, in.Current); errors.Is(err, identity.ErrCredentials) {
 			return nil, bad("The current password is wrong.")
+		} else if err != nil {
+			return nil, err
 		}
 		return nil, a.People.SetPassword(r.Context(), r.actor, r.user.ID, in.New)
 	})
@@ -145,25 +147,30 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 
 // begin checks a password and starts a session in the browser.
 func (a *API) begin(w http.ResponseWriter, r *http.Request, email, password string) {
-	at := a.addressOf(r)
-	person, place := strings.ToLower(strings.TrimSpace(email)), placeOf(at)
-	if !a.logins.allowed(person, place) {
-		a.fail(w, r, &problem{http.StatusTooManyRequests, "There were too many failed attempts. Try again in 15 minutes."})
-		return
-	}
-	u, secret, err := a.People.Login(r.Context(), email, password)
+	u, secret, err := a.check(r, email, password)
 	if err != nil {
-		if errors.Is(err, identity.ErrCredentials) {
-			a.logins.fail(person, place)
-			_ = a.DB.Tx(r.Context(), func(tx *store.Tx) error {
-				return audit.Write(r.Context(), tx, audit.Event{Kind: "person.login_failed", Actor: "system", Resource: "person", Decision: audit.Deny, Detail: map[string]any{"address": at.String()}})
-			})
-		}
 		a.fail(w, r, err)
 		return
 	}
 	a.setCookie(w, secret, 0)
 	respond(w, http.StatusOK, u)
+}
+
+// check compares a password, and refuses to when somebody seems to guess it.
+func (a *API) check(r *http.Request, email, password string) (identity.User, string, error) {
+	at := a.addressOf(r)
+	person, place := strings.ToLower(strings.TrimSpace(email)), placeOf(at)
+	if !a.logins.allowed(person, place) {
+		return identity.User{}, "", &problem{http.StatusTooManyRequests, "There were too many failed attempts. Try again in 15 minutes."}
+	}
+	u, secret, err := a.People.Login(r.Context(), email, password)
+	if errors.Is(err, identity.ErrCredentials) {
+		a.logins.fail(person, place)
+		_ = a.DB.Tx(r.Context(), func(tx *store.Tx) error {
+			return audit.Write(r.Context(), tx, audit.Event{Kind: "person.login_failed", Actor: "system", Resource: "person", Decision: audit.Deny, Detail: map[string]any{"address": at.String()}})
+		})
+	}
+	return u, secret, err
 }
 
 func (a *API) cookieName() string {

@@ -198,9 +198,9 @@ func (w *world) agents(ctx context.Context) error {
 
 func (w *world) budgets(ctx context.Context) error {
 	for _, b := range []budget.Budget{
-		{Scope: budget.Organisation, Period: budget.Month, LimitUSD: 250},
-		{Scope: budget.Team, ScopeID: "engineering", Period: budget.Month, LimitUSD: 120},
-		{Scope: budget.Agent, ScopeID: w.slugs["Market researcher"], Period: budget.Day, LimitUSD: 2},
+		{Scope: budget.Organisation, Period: budget.Month, LimitUSD: 400},
+		{Scope: budget.Team, ScopeID: "engineering", Period: budget.Month, LimitUSD: 150},
+		{Scope: budget.Agent, ScopeID: w.slugs["Market researcher"], Period: budget.Day, LimitUSD: 5},
 		{Scope: budget.Session, Period: "", LimitUSD: 1},
 	} {
 		if _, err := budget.Save(ctx, w.app.DB, actor, b); err != nil {
