@@ -70,6 +70,14 @@ func Observe(ctx context.Context, tx *store.Tx, task, model string, value, weigh
 	return err
 }
 
+// Correct changes the evidence without letting older outcomes fade, to take
+// back an outcome that was reported by mistake.
+func Correct(ctx context.Context, tx *store.Tx, task, model string, weight, total float64) error {
+	_, err := tx.Exec(ctx, `UPDATE arms SET weight = CASE WHEN weight + ? > 0 THEN weight + ? ELSE 0 END, total = CASE WHEN total + ? > 0 THEN total + ? ELSE 0 END
+		WHERE task = ? AND model_id = ?`, weight, weight, total, total, task, model)
+	return err
+}
+
 // Belief is what the platform expects of a model on a task type.
 type Belief struct {
 	Mean     float64 `json:"mean"`     // expected success rate

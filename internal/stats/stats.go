@@ -116,3 +116,17 @@ func solve(a, b []float64) []float64 {
 	}
 	return b
 }
+
+// AnyTime returns the half width of a 95 % interval for a mean that stays
+// valid when it is looked at again after every new observation. An ordinary
+// interval does not: whoever checks two equal models every day finds a "winner"
+// in a third of all cases. Sd is the standard deviation of one observation.
+func AnyTime(sd, n float64) float64 {
+	if n <= 0 {
+		return math.Inf(1)
+	}
+	const alpha, tightest = 0.05, 100 // the interval is narrowest around this many observations
+	l := -2 * math.Log(alpha)
+	rho := (l + math.Log(l+1)) / tightest
+	return sd * math.Sqrt(2*(n*rho+1)/(n*n*rho)*math.Log(math.Sqrt(n*rho+1)/alpha))
+}
