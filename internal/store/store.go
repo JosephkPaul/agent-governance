@@ -88,7 +88,8 @@ func openSQLite(path string) (*DB, error) {
 		return nil, fmt.Errorf("create database directory: %w", err)
 	}
 	pragmas := url.Values{"_pragma": {
-		"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "temp_store(MEMORY)",
+		// FULL keeps the audit log complete through a power failure.
+		"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(1)", "temp_store(MEMORY)",
 	}}
 	open := func(extra string, conns int) (*sql.DB, error) {
 		pool, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?"+pragmas.Encode()+extra)
