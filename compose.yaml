@@ -34,6 +34,8 @@ services:
     image: ollama/ollama
     profiles: [ollama]
     restart: unless-stopped
+    environment:
+      OLLAMA_CONTEXT_LENGTH: 32768 # tokens; with the usual 4096, agents soon forget how their task began
     volumes:
       - models:/root/.ollama
     # With an NVIDIA graphics card and its container toolkit:

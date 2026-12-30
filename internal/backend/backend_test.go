@@ -57,6 +57,70 @@ func fakeOllama(t *testing.T, names *atomic.Pointer[[]string]) *httptest.Server 
 	return s
 }
 
+// Ollama tells the window only of loaded models, and cuts longer prompts
+// without an error.
+func TestWindowsOfOllama(t *testing.T) {
+	m, ctx := newManager(t, storetest.Open(t)), t.Context()
+	var loaded, loads atomic.Value
+	loaded.Store("")
+	loads.Store("")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/tags", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"models":[{"name":"gpt-oss:20b","size":13},{"name":"qwen3.5:4b","size":3},{"name":"qwen3.5:0.8b","size":1},{"name":"tuned:latest","size":1},{"name":"old:latest","size":2},{"name":"bge-m3:latest","size":1}]}`)
+	})
+	mux.HandleFunc("GET /api/ps", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, `{"models":[%s]}`, loaded.Load()) })
+	mux.HandleFunc("POST /api/show", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(string(body), "bge-m3"):
+			fmt.Fprint(w, `{"capabilities":["embedding"],"model_info":{"bert.context_length":8192}}`)
+		case strings.Contains(string(body), "tuned"):
+			fmt.Fprint(w, `{"capabilities":["completion"],"parameters":"temperature 1\nnum_ctx                        2048\n","model_info":{"x.context_length":65536}}`)
+		case strings.Contains(string(body), "old"):
+			fmt.Fprint(w, `{"capabilities":["completion"],"model_info":{"x.context_length":8192,"x.vocab_size":100}}`)
+		default:
+			fmt.Fprint(w, `{"capabilities":["completion","tools"],"model_info":{"x.context_length":262144}}`)
+		}
+	})
+	mux.HandleFunc("POST /api/generate", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		loads.Store(loads.Load().(string) + string(body))
+		loaded.Store(`{"name":"qwen3.5:0.8b","context_length":32768}`)
+		fmt.Fprint(w, `{"done":true,"done_reason":"load"}`)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	if _, err := m.Save(ctx, "user:a", "", Input{Name: "laptop", Kind: Ollama, BaseURL: server.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, want map[string]int64) {
+		t.Helper()
+		if _, err := m.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		deployments, err := m.Deployments(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range deployments {
+			if w := want[d.UpstreamName]; w != 0 && d.ContextWindow != w {
+				t.Errorf("%s: %s has a window of %d, want %d", when, d.UpstreamName, d.ContextWindow, w)
+			}
+		}
+	}
+	all := map[string]int64{"gpt-oss:20b": 32768, "qwen3.5:4b": 32768, "qwen3.5:0.8b": 32768, "tuned:latest": 2048, "old:latest": 8192, "bge-m3:latest": 8192}
+	check("nothing is loaded", all)
+	loaded.Store("")
+	check("nothing is loaded any more", all)
+	if got := loads.Load(); got != `{"model":"qwen3.5:0.8b"}` {
+		t.Errorf("only the smallest model must be loaded, and only once, got %s", got)
+	}
+	loaded.Store(`{"name":"gpt-oss:20b","context_length":8192},{"name":"tuned:latest","context_length":2048},{"name":"old:latest","context_length":8192}`)
+	check("the loaded models say nothing about the default", map[string]int64{"gpt-oss:20b": 8192, "qwen3.5:4b": 32768})
+	loaded.Store(`{"name":"qwen3.5:4b","context_length":4096}`)
+	check("the default has changed", map[string]int64{"qwen3.5:4b": 4096, "qwen3.5:0.8b": 4096, "gpt-oss:20b": 4096})
+}
+
 func TestDiscoverOllama(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db *store.DB) {
 		m, ctx := newManager(t, db), t.Context()

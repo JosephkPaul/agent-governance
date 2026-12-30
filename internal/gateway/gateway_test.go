@@ -336,6 +336,48 @@ func TestFailoverIsNamedOnTheFirstRequest(t *testing.T) {
 	}
 }
 
+// When the gateway cannot record what agents do, they may not do anything.
+func TestFailingDatabaseStopsAgents(t *testing.T) {
+	m := newModels(t, "lab/small")
+	p := newPlatform(t, storetest.Open(t), nil, m)
+	ctx, stop := context.WithCancel(t.Context())
+	var watch sync.WaitGroup
+	watch.Go(func() { p.Rules.Run(ctx) })
+	defer watch.Wait()
+	defer stop()
+	const hello = `{"model":"auto","messages":[{"role":"user","content":"Hello"}]}`
+
+	_, err := p.DB.Exec(ctx, `PRAGMA query_only = 1`)
+	p.Check(err)
+	p.chat(200, hello) // one failure is not yet a reason
+
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	m.respond(func(llm.Request) (int, string) {
+		close(started)
+		<-release
+		return 200, "{}"
+	})
+	ended := make(chan int, 1)
+	go func() {
+		resp, _ := p.post("/v1/chat/completions", `{"model":"auto","messages":[{"role":"user","content":"Hi"}]}`)
+		ended <- resp.StatusCode
+	}()
+	<-started
+	select {
+	case status := <-ended:
+		if status != http.StatusServiceUnavailable {
+			t.Errorf("the running request ended with %d", status)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the running request goes on")
+	}
+	resp, body := p.chat(503, hello)
+	if !strings.Contains(body, access.Lost) || resp.Header.Get("Retry-After") == "" || m.count() != 2 {
+		t.Errorf("got %s", body)
+	}
+}
+
 // conversation returns a request with n steps of an agent that fixes a bug.
 func conversation(n int, output func(step int) string) string {
 	messages := []string{

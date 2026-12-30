@@ -55,7 +55,7 @@ func New(t *testing.T, db *store.DB) *Kit {
 	t.Cleanup(k.Audit.Close)
 	t.Cleanup(k.Servers.Close)
 	k.Rules, err = control.NewWatcher(t.Context(), control.Sources{
-		DB: db, Registry: k.Registry, Catalog: k.Catalog, Backends: k.Backends, Tools: k.Servers, Log: k.Logger,
+		DB: db, Registry: k.Registry, Catalog: k.Catalog, Backends: k.Backends, Tools: k.Servers, Log: k.Logger, Patience: time.Second,
 	})
 	k.Check(err)
 	return k

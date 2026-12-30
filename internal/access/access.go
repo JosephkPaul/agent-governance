@@ -42,6 +42,7 @@ const (
 	Unauthenticated = "invalid_api_key"
 	AgentBlocked    = "agent_blocked"
 	RateLimited     = "rate_limit_exceeded"
+	Lost            = "platform_unavailable"
 )
 
 // Caller is an agent whose credential was checked.
@@ -175,7 +176,7 @@ func (g *Gate) Admit(ctx context.Context, credential string) (context.Context, *
 		g.record("agent:"+c.Agent.ID+why, audit.Event{
 			Kind: "access.refuse", Actor: "agent:" + c.Agent.ID, AgentID: c.Agent.ID, Resource: "agent:" + c.Agent.Slug, Decision: audit.Deny, Detail: map[string]any{"reason": why},
 		})
-		return ctx, nil, nil, blocked(why)
+		return ctx, nil, nil, blocked(c.Rules, why)
 	}
 	now := time.Now()
 	g.mu.Lock()
@@ -221,7 +222,12 @@ func (g *Gate) Admit(ctx context.Context, credential string) (context.Context, *
 // burst is the number of requests that an agent may start at once.
 func (g *Gate) burst() float64 { return max(float64(g.limits.RequestsPerMinute)/4, 10) }
 
-func blocked(why string) *Refusal {
+func blocked(rules *control.Snapshot, why string) *Refusal {
+	if rules.Lost && !rules.Halted {
+		r := Refuse(http.StatusServiceUnavailable, Lost, "The gateway cannot check or record anything at the moment, so it serves no agents. Try again soon.")
+		r.RetryAfter = 5 * time.Second
+		return r
+	}
 	return Refuse(http.StatusForbidden, AgentBlocked, "The gateway does not serve this agent: %s.", why)
 }
 
@@ -242,7 +248,7 @@ func (g *Gate) stopBlocked(rules *control.Snapshot) {
 // stopped returns why a request that was admitted may not go on.
 func stopped(rules *control.Snapshot, agentID, keyID string) error {
 	if why := rules.Blocked(agentID); why != "" {
-		return blocked(why)
+		return blocked(rules, why)
 	}
 	if rules.Keys[keyID] == nil {
 		return Refuse(http.StatusUnauthorized, Unauthenticated, "The agent key was revoked.")

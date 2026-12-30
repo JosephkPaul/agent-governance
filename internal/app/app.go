@@ -130,7 +130,7 @@ func (a *App) handlers(version string, dashboard fs.FS) error {
 	issued := identity.NewTokens(a.Keys.TokenKey(), a.Config.Gateway.PublicURL)
 	counters, pool := metrics.New(), backend.NewPool()
 	halted := func(s *control.Snapshot) {
-		if s.Halted {
+		if s.Halted || s.Lost {
 			counters.Halted.Set(1)
 		} else {
 			counters.Halted.Set(0)

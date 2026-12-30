@@ -32,6 +32,13 @@ func Bump(ctx context.Context, tx *Tx) error {
 	return tx.announce(ctx)
 }
 
+// Touch writes without changing anything. It fails when the database can still
+// be read but takes nothing in, as with a full disk.
+func (db *DB) Touch(ctx context.Context) error {
+	_, err := db.Exec(ctx, `UPDATE control SET version = version WHERE id = 1`)
+	return err
+}
+
 // SetHalt sets or lifts the emergency stop.
 func SetHalt(ctx context.Context, tx *Tx, halted bool, by, reason string) error {
 	if _, err := tx.Exec(ctx, `UPDATE control SET version = version + 1, halted = ?, halted_by = ?, halted_reason = ?, halted_at = ? WHERE id = 1`,

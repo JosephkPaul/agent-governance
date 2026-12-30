@@ -77,6 +77,7 @@ func (c *call) settle(ctx context.Context, res result, req *llm.Request) {
 	})
 	if err != nil {
 		c.Log.Error("cannot record a model call", "session", s.ID, "error", err)
+		c.Rules.Unrecorded()
 	}
 	if res.metered && res.failed == "" && !res.cached {
 		c.Pool.Measured(d.ID, elapsed)

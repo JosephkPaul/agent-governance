@@ -2,9 +2,13 @@
 // request is checked against one consistent snapshot, without asking the
 // database. A change reaches every other gateway process within milliseconds,
 // or within a second if the database cannot announce it.
+//
+// A process that has lost the database could miss an emergency stop, and
+// nobody could see later what its agents did. So it soon stops all of them.
 package control
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -54,6 +58,7 @@ type Tool struct {
 // Snapshot is the state at one version. It is never changed after it was made.
 type Snapshot struct {
 	store.Control
+	Lost        bool // the database has failed for too long, so these rules may be out of date
 	Agents      map[string]*registry.Agent
 	Keys        map[string]*registry.Key
 	Policy      *policy.Set
@@ -80,6 +85,8 @@ func (s *Snapshot) Blocked(agentID string) string {
 		return "the agent is not registered"
 	case s.Halted:
 		return "all agents have been stopped: " + s.HaltedReason
+	case s.Lost:
+		return "the platform has lost its database"
 	}
 	return a.Blocked()
 }
@@ -107,19 +114,24 @@ type Sources struct {
 	Backends *backend.Manager
 	Tools    *tools.Manager
 	Log      *slog.Logger
+	// Patience is how long the last known rules stay in force while the
+	// database fails. The default is ten seconds.
+	Patience time.Duration
 }
 
 // Watcher keeps the current snapshot.
 type Watcher struct {
-	src     Sources
-	mu      sync.Mutex // one reload at a time
-	current atomic.Pointer[Snapshot]
-	changed []func(*Snapshot)
+	src        Sources
+	mu         sync.Mutex // one reload at a time
+	current    atomic.Pointer[Snapshot]
+	changed    []func(*Snapshot)
+	unrecorded atomic.Bool
 }
 
 // NewWatcher loads the first snapshot. The functions are called with every
 // later one.
 func NewWatcher(ctx context.Context, src Sources, changed ...func(*Snapshot)) (*Watcher, error) {
+	src.Patience = cmp.Or(src.Patience, 10*time.Second)
 	w := &Watcher{src: src, changed: changed}
 	return w, w.Refresh(ctx)
 }
@@ -149,7 +161,7 @@ func (w *Watcher) Run(ctx context.Context) {
 			}
 		}
 	})
-	broken := false
+	worked, broken := time.Now(), false
 	for {
 		select {
 		case <-ctx.Done():
@@ -157,11 +169,60 @@ func (w *Watcher) Run(ctx context.Context) {
 		case <-tick.C:
 		case <-wake:
 		}
-		err := w.Refresh(ctx)
-		if err != nil && !broken && ctx.Err() == nil {
-			w.src.Log.Error("cannot load the current rules, the last known ones stay in force", "error", err)
+		err := w.check(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err == nil:
+			if worked = time.Now(); broken {
+				w.src.Log.Info("the database works again")
+			}
+			w.setLost(false)
+		case !broken:
+			w.src.Log.Error("the database fails, the last known rules stay in force for now", "error", err)
+		case time.Since(worked) > w.src.Patience:
+			w.setLost(true)
 		}
 		broken = err != nil
+	}
+}
+
+// Unrecorded reports that the database did not take in what an agent has done.
+// Until a write succeeds again, that counts as a failure of the database.
+func (w *Watcher) Unrecorded() { w.unrecorded.Store(true) }
+
+// check loads what has changed, and after a failed write it tries another one.
+func (w *Watcher) check(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, w.src.Patience/2)
+	defer cancel()
+	if err := w.Refresh(ctx); err != nil || !w.unrecorded.Load() {
+		return err
+	}
+	if err := w.src.DB.Touch(ctx); err != nil {
+		return err
+	}
+	w.unrecorded.Store(false)
+	return nil
+}
+
+// setLost stops all agents, or lets them go on.
+func (w *Watcher) setLost(lost bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	next := *w.current.Load()
+	if next.Lost == lost {
+		return
+	}
+	if next.Lost = lost; lost {
+		w.src.Log.Error("the database still fails, so all agents are stopped until it works again")
+	}
+	w.publish(&next)
+}
+
+func (w *Watcher) publish(s *Snapshot) {
+	w.current.Store(s)
+	for _, fn := range w.changed {
+		fn(s)
 	}
 }
 
@@ -183,10 +244,7 @@ func (w *Watcher) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	w.current.Store(next)
-	for _, fn := range w.changed {
-		fn(next)
-	}
+	w.publish(next)
 	return nil
 }
 

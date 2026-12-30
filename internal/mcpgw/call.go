@@ -380,7 +380,10 @@ func (c *call) forward(ctx context.Context, t *control.Tool, args jsontext.Value
 		return audit.Write(after, tx, c.event("tool.result", t.Public, status, map[string]any{"duration_ms": span.DurationMS, "error": failure, "injection_signs": signs}))
 	})
 	if err != nil {
+		// Without the record nobody would know what this session has seen.
 		c.Log.Error("cannot record the result of a tool call", "error", err)
+		c.Rules.Unrecorded()
+		out = problem("The gateway cannot record what this tool returned, so it withholds the answer. The call may have taken effect.")
 	}
 	c.count(t.Public, status, span)
 	return out

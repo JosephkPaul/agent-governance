@@ -13,7 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"time"
+	"sync"
 
 	"github.com/JosephkPaul/agent-governance/internal/audit"
 	"github.com/JosephkPaul/agent-governance/internal/catalog"
@@ -95,12 +95,14 @@ type Manager struct {
 	keys            *secrets.Keyring
 	inside, outside *http.Client
 	log             *slog.Logger
+
+	mu      sync.Mutex
+	windows map[string]int64 // of Ollama servers, by backend ID
 }
 
 // NewManager returns a manager.
 func NewManager(db *store.DB, keys *secrets.Keyring, log *slog.Logger) *Manager {
-	const timeout = 15 * time.Second
-	return &Manager{db: db, keys: keys, log: log, inside: netguard.Client(true, timeout), outside: netguard.Client(false, timeout)}
+	return &Manager{db: db, keys: keys, log: log, inside: netguard.Client(true, 0), outside: netguard.Client(false, 0), windows: make(map[string]int64)}
 }
 
 // List returns every server.

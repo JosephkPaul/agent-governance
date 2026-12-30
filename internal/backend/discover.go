@@ -2,6 +2,7 @@ package backend
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	json "encoding/json/v2"
 	"errors"
@@ -9,8 +10,10 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/JosephkPaul/agent-governance/internal/catalog"
 	"github.com/JosephkPaul/agent-governance/internal/config"
@@ -18,10 +21,16 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/store"
 )
 
-// ollamaDefaultContext is what Ollama gives a model on most machines unless
-// OLLAMA_CONTEXT_LENGTH says otherwise. Ollama silently drops the start of a
-// longer prompt, so assuming more would lose context without an error.
+// ollamaDefaultContext is the window that Ollama gives a model on a machine
+// with less than 24 GB of graphics memory, unless OLLAMA_CONTEXT_LENGTH says
+// otherwise.
 const ollamaDefaultContext = 4096
+
+// Limits for a question to a server, and for loading a model.
+const (
+	askTime  = 15 * time.Second
+	loadTime = 2 * time.Minute
+)
 
 // offer is a model that a server lists.
 type offer struct {
@@ -99,7 +108,7 @@ func (m *Manager) ask(ctx context.Context, b *Backend) ([]offer, error) {
 			} `json:"meta"`
 		} `json:"data"`
 	}
-	if err := m.call(ctx, b, key, http.MethodGet, "/v1/models", nil, &list); err != nil {
+	if err := m.call(ctx, askTime, b, key, http.MethodGet, "/v1/models", nil, &list); err != nil {
 		return nil, err
 	}
 	offers := make([]offer, 0, len(list.Data))
@@ -109,47 +118,145 @@ func (m *Manager) ask(ctx context.Context, b *Backend) ([]offer, error) {
 	return offers, nil
 }
 
+// ollamaModel is a model on an Ollama server. Windows are in tokens, and 0 when
+// nothing is known.
+type ollamaModel struct {
+	offer
+	size    int64 // bytes
+	longest int64 // what the model was made for
+	set     int64 // what its Modelfile asks for
+}
+
+// plain reports whether the model gets the window that the server gives by
+// default. Ollama makes an exception for gpt-oss.
+func (o *ollamaModel) plain() bool {
+	return !o.embedding && o.set == 0 && !strings.Contains(o.name, "gpt-oss")
+}
+
+// askOllama reads the models of an Ollama server.
 func (m *Manager) askOllama(ctx context.Context, b *Backend, key string) ([]offer, error) {
 	var tags struct {
 		Models []struct {
 			Name string `json:"name"`
+			Size int64  `json:"size"`
 		} `json:"models"`
 	}
-	if err := m.call(ctx, b, key, http.MethodGet, "/api/tags", nil, &tags); err != nil {
+	if err := m.call(ctx, askTime, b, key, http.MethodGet, "/api/tags", nil, &tags); err != nil {
 		return nil, err
 	}
-	var running struct {
-		Models []struct {
-			Name    string `json:"name"`
-			Context int64  `json:"context_length"`
-		} `json:"models"`
-	}
-	if err := m.call(ctx, b, key, http.MethodGet, "/api/ps", nil, &running); err != nil {
-		return nil, err
-	}
-	offers := make([]offer, 0, len(tags.Models))
-	for _, t := range tags.Models {
-		o := offer{name: t.Name, context: ollamaDefaultContext}
-		for _, r := range running.Models {
-			if r.Name == t.Name {
-				o.loaded, o.context = true, max(r.Context, o.context)
-			}
-		}
-		var show struct {
-			Capabilities []string `json:"capabilities"`
-		}
-		if err := m.call(ctx, b, key, http.MethodPost, "/api/show", map[string]string{"model": t.Name}, &show); err != nil {
+	models := make([]*ollamaModel, len(tags.Models))
+	for i, t := range tags.Models {
+		models[i] = &ollamaModel{offer: offer{name: t.Name}, size: t.Size}
+		if err := m.describe(ctx, b, key, models[i]); err != nil {
 			return nil, err
 		}
-		can := func(what string) bool { return slices.Contains(show.Capabilities, what) }
-		o.embedding, o.images = can("embedding") && !can("completion"), can("vision")
-		o.noTools = len(show.Capabilities) > 0 && !can("tools")
-		offers = append(offers, o)
+	}
+	window, err := m.ollamaWindow(ctx, b, key, models)
+	if err != nil {
+		return nil, err
+	}
+	offers := make([]offer, len(models))
+	for i, o := range models {
+		if !o.loaded {
+			if o.context = cmp.Or(o.set, window); o.longest > 0 {
+				o.context = min(o.context, o.longest)
+			}
+		}
+		offers[i] = o.offer
 	}
 	return offers, nil
 }
 
-func (m *Manager) call(ctx context.Context, b *Backend, key, method, path string, in, out any) error {
+// describe adds what the server says about a model.
+func (m *Manager) describe(ctx context.Context, b *Backend, key string, o *ollamaModel) error {
+	var show struct {
+		Capabilities []string       `json:"capabilities"`
+		Parameters   string         `json:"parameters"`
+		Info         map[string]any `json:"model_info"`
+	}
+	if err := m.call(ctx, askTime, b, key, http.MethodPost, "/api/show", map[string]string{"model": o.name}, &show); err != nil {
+		return err
+	}
+	can := func(what string) bool { return slices.Contains(show.Capabilities, what) }
+	o.embedding, o.images = can("embedding") && !can("completion"), can("vision")
+	o.noTools = len(show.Capabilities) > 0 && !can("tools")
+	for name, v := range show.Info {
+		if n, ok := v.(float64); ok && strings.HasSuffix(name, ".context_length") {
+			o.longest = int64(n)
+		}
+	}
+	for line := range strings.Lines(show.Parameters) {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "num_ctx" {
+			o.set, _ = strconv.ParseInt(f[1], 10, 64)
+		}
+	}
+	return nil
+}
+
+// ollamaWindow returns the context window that the server gives a model by
+// default, and notes which models are loaded. Ollama tells the window only of
+// loaded models, and silently drops the beginning of a longer prompt. So the
+// loaded models show the default. Without any, the smallest one is loaded, once.
+func (m *Manager) ollamaWindow(ctx context.Context, b *Backend, key string, models []*ollamaModel) (int64, error) {
+	look := func() (int64, error) {
+		var running struct {
+			Models []struct {
+				Name    string `json:"name"`
+				Context int64  `json:"context_length"`
+			} `json:"models"`
+		}
+		if err := m.call(ctx, askTime, b, key, http.MethodGet, "/api/ps", nil, &running); err != nil {
+			return 0, err
+		}
+		var window int64
+		for _, r := range running.Models {
+			i := slices.IndexFunc(models, func(o *ollamaModel) bool { return o.name == r.Name })
+			if i < 0 {
+				continue
+			}
+			o := models[i]
+			o.loaded, o.context = true, cmp.Or(r.Context, ollamaDefaultContext)
+			if o.plain() && o.context != o.longest && (window == 0 || o.context < window) {
+				window = o.context
+			}
+		}
+		return window, nil
+	}
+	window, err := look()
+	if err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	known := m.windows[b.ID]
+	m.mu.Unlock()
+	if window == 0 && known == 0 {
+		var smallest *ollamaModel
+		for _, o := range models {
+			if o.plain() && (smallest == nil || o.size < smallest.size) {
+				smallest = o
+			}
+		}
+		if smallest != nil {
+			// A request without a prompt only loads the model.
+			if err := m.call(ctx, loadTime, b, key, http.MethodPost, "/api/generate", map[string]string{"model": smallest.name}, new(map[string]any)); err != nil {
+				m.log.Warn("cannot find out how long prompts may be, so a short window is assumed", "server", b.Name, "model", smallest.name, "error", err)
+			}
+			if window, err = look(); err != nil {
+				return 0, err
+			}
+			window = cmp.Or(window, smallest.context, ollamaDefaultContext)
+		}
+	}
+	window = cmp.Or(window, known, ollamaDefaultContext)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.windows[b.ID] = window
+	return window, nil
+}
+
+func (m *Manager) call(ctx context.Context, limit time.Duration, b *Backend, key, method, path string, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	var body io.Reader
 	if in != nil {
 		raw, err := json.Marshal(in)

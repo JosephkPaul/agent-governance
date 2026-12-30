@@ -212,7 +212,8 @@ func (db *DB) rebind(query string) string {
 
 // migrate applies the embedded migrations in file order, each in its own
 // transaction. On PostgreSQL an advisory lock keeps replicas that start
-// together from applying the same file twice.
+// together from applying the same file twice. A program that is older than the
+// database does not start, because it could damage what it does not know.
 func (db *DB) migrate(ctx context.Context) error {
 	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)`); err != nil {
 		return fmt.Errorf("create migration table: %w", err)
@@ -222,6 +223,13 @@ func (db *DB) migrate(ctx context.Context) error {
 		return err
 	}
 	sort.Strings(names)
+	var last string
+	if err := Scalar(ctx, db, &last, `SELECT COALESCE(MAX(name), '') FROM schema_migrations`); err != nil {
+		return err
+	}
+	if last > names[len(names)-1] {
+		return fmt.Errorf("a newer version of the platform has changed this database (%s); use that version, or restore a backup", last)
+	}
 	for _, name := range names {
 		body, err := migrationFiles.ReadFile(name)
 		if err != nil {

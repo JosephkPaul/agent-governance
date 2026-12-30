@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,4 +182,21 @@ func TestDatabaseAcceptsOneMasterKey(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestOlderProgramRefusesNewerDatabase(t *testing.T) {
+	url := "sqlite:" + filepath.Join(t.TempDir(), "test.db")
+	db, err := store.Open(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `INSERT INTO schema_migrations (name, applied_at) VALUES ('migrations/9999_future.sql', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = store.Open(t.Context(), url); err == nil || !strings.Contains(err.Error(), "newer version") {
+		t.Errorf("got %v, %v", db, err)
+	}
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -84,4 +86,37 @@ func TestSnapshotFollowsChanges(t *testing.T) {
 	if first.Deployments == nil || len(first.Deployments) != 1 {
 		t.Error("an older snapshot must stay as it was")
 	}
+}
+
+// A process without its database could miss an emergency stop.
+func TestLostDatabaseStopsEverything(t *testing.T) {
+	k := controltest.New(t, storetest.Open(t))
+	agent, _ := k.Agent("somebody")
+	ctx, stop := context.WithCancel(t.Context())
+	var watch sync.WaitGroup
+	watch.Go(func() { k.Rules.Run(ctx) })
+	defer watch.Wait()
+	defer stop()
+
+	blocked := func() bool { return k.Rules.Now().Blocked(agent.ID) != "" }
+	wait := func(want bool, why string) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); blocked() != want; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(why)
+			}
+		}
+	}
+	if blocked() {
+		t.Fatal("the database works")
+	}
+	_, err := k.DB.Exec(t.Context(), `PRAGMA query_only = 1`)
+	k.Check(err)
+	k.Rules.Unrecorded()
+	wait(true, "the database takes nothing in, but the agents go on")
+	_, err = k.DB.Exec(t.Context(), `PRAGMA query_only = 0`)
+	k.Check(err)
+	wait(false, "the database works again, but the agents are still stopped")
+	k.Check(k.DB.Close())
+	wait(true, "the database is gone, but the agents go on")
 }
