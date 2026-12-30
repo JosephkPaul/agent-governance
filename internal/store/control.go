@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -46,13 +47,14 @@ func (t *Tx) announce(ctx context.Context) error {
 	if !t.db.postgres {
 		return nil
 	}
-	_, err := t.Exec(ctx, `NOTIFY agentgov_control`)
+	_, err := t.Exec(ctx, `SELECT pg_notify('agentgov_control', current_schema())`)
 	return err
 }
 
 // Follow sends to wake after every change that Bump or SetHalt has made, in
 // this process or another one, until the context or the connection ends. SQLite
-// cannot tell, so there it only waits.
+// cannot tell, so there it only waits. Installations in other schemas of the
+// same database use the same channel, and their changes do not count.
 func (db *DB) Follow(ctx context.Context, wake chan<- struct{}) error {
 	if !db.postgres {
 		<-ctx.Done()
@@ -64,13 +66,23 @@ func (db *DB) Follow(ctx context.Context, wake chan<- struct{}) error {
 	}
 	return conn.Raw(func(c any) error {
 		pg := c.(*stdlib.Conn).Conn()
-		_, err := pg.Exec(ctx, `LISTEN agentgov_control`)
+		var schema string
+		err := pg.QueryRow(ctx, `SELECT current_schema()`).Scan(&schema)
+		if err == nil {
+			_, err = pg.Exec(ctx, `LISTEN agentgov_control`)
+		}
+		ours := true // also at the start, for what happened before
 		for err == nil {
-			select {
-			case wake <- struct{}{}: // also at the start, for what happened before
-			default: // it has not looked since the last time
+			if ours {
+				select {
+				case wake <- struct{}{}:
+				default: // it has not looked since the last time
+				}
 			}
-			_, err = pg.WaitForNotification(ctx)
+			var n *pgconn.Notification
+			if n, err = pg.WaitForNotification(ctx); err == nil {
+				ours = n.Payload == schema
+			}
 		}
 		return errors.Join(err, driver.ErrBadConn) // nobody else can use a connection that listens
 	})

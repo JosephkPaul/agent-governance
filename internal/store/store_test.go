@@ -147,6 +147,9 @@ func TestChangesAreAnnounced(t *testing.T) {
 		if !woken(10 * time.Second) {
 			t.Fatal("it does not listen")
 		}
+		if _, err := db.Exec(ctx, `SELECT pg_notify('agentgov_control', 'another_schema')`); err != nil || woken(100*time.Millisecond) {
+			t.Errorf("another installation in the same database must not count, %v", err)
+		}
 		for name, change := range map[string]func(context.Context, *store.Tx) error{
 			"bump": store.Bump,
 			"halt": func(ctx context.Context, tx *store.Tx) error { return store.SetHalt(ctx, tx, true, "x", "y") },
