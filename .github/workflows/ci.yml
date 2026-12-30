@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 20
+    env:
+      AGENTGOV_TEST_POSTGRES: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  other-systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go test ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go mod tidy -diff
+      - run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: {node-version: 26, cache: npm, cache-dependency-path: web/package-lock.json}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: npm run lint
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: Start the demo
+        run: |
+          go build -o "$RUNNER_TEMP/agentgov" ./cmd/agentgov
+          "$RUNNER_TEMP/agentgov" demo > "$RUNNER_TEMP/demo.log" 2>&1 &
+          timeout 60 sh -c "until '$RUNNER_TEMP/agentgov' health; do sleep 1; done"
+          echo "AGENTGOV_PASSWORD=$(awk '/Password:/ {print $2}' "$RUNNER_TEMP/demo.log")" >> "$GITHUB_ENV"
+      - name: Open every page
+        run: npm run e2e
+        working-directory: web
+        env:
+          SHOTS: ${{ runner.temp }}/shots
+      - name: Work with the dashboard
+        run: npm run e2e:flows
+        working-directory: web
+      - if: failure()
+        run: cat "$RUNNER_TEMP/demo.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: pictures, path: '${{ runner.temp }}/shots', retention-days: 7, if-no-files-found: ignore}
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/josephkpaul/agent-governance:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Run the first example
+        run: |
+          docker compose up --detach --wait --no-build
+          docker compose exec agentgov agentgov health
+          docker compose logs agentgov | grep 'http://localhost:8081/setup#'
+          docker compose down --volumes
+      - name: Run the production example
+        working-directory: deploy/production
+        run: |
+          cat > .env <<END
+          GATEWAY_DOMAIN=gateway.localhost
+          DASHBOARD_DOMAIN=agents.localhost
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          AGENTGOV_MASTER_KEY=$(openssl rand -base64 32)
+          END
+          docker compose up --detach --wait
+          docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt root.crt
+          curl --fail --silent --show-error --cacert root.crt https://agents.localhost/api/v1/status
+          test "$(curl --silent --cacert root.crt --output /dev/null --write-out '%{http_code}' https://gateway.localhost/v1/models)" = 401
+          docker compose down --volumes
+      - if: failure()
+        working-directory: deploy/production
+        run: docker compose logs

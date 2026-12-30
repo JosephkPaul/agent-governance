@@ -37,7 +37,7 @@ func runCatalog(ctx context.Context, args []string) error {
 	var b bytes.Buffer
 	b.WriteString("[\n")
 	for i := range cards {
-		line, err := json.Marshal(cards[i], json.Deterministic(true))
+		line, err := json.Marshal(cards[i])
 		if err != nil {
 			return err
 		}

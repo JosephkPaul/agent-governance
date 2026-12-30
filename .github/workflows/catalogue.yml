@@ -1,0 +1,35 @@
+name: Model catalogue
+
+# New open models appear every week. This keeps the list that is built into the
+# program current. A running platform updates its own list as well.
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with: {go-version-file: go.mod}
+      - run: go run ./cmd/agentgov catalog
+      - name: Check that the new list works
+        run: go test ./...
+      - name: Save it
+        run: |
+          if git diff --quiet; then
+            echo "Nothing has changed."
+            exit
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --message "Update the model catalogue" internal/catalog/seed.json
+          git push
