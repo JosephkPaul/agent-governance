@@ -113,7 +113,11 @@ func runPolicy(ctx context.Context, args []string) error {
 	var report struct {
 		Errors  []string `json:"errors"`
 		Changes []struct {
-			Agent, Name, Before, After, Reason string
+			Agent  string `json:"agent"`
+			Name   string `json:"name"`
+			Before string `json:"before"`
+			After  string `json:"after"`
+			Reason string `json:"reason"`
 		} `json:"changes"`
 		Compared int `json:"compared"`
 	}
