@@ -3,6 +3,7 @@
 package policy
 
 import (
+	"cmp"
 	_ "embed" // for the default policy
 	"errors"
 	"fmt"
@@ -171,7 +172,6 @@ func (s *Set) decide(e cedar.EntityMap, a Agent, action, resource cedar.EntityUI
 		})
 	}
 	allowed, diag := eval(approved)
-	d := Decision{Outcome: audit.Allow, Rules: s.rulesOf(diag)}
 	if len(diag.Errors) > 0 {
 		// Cedar skips a rule that fails to evaluate. A skipped "forbid" would
 		// let the call through, so any failure refuses it.
@@ -179,28 +179,34 @@ func (s *Set) decide(e cedar.EntityMap, a Agent, action, resource cedar.EntityUI
 		return Decision{Outcome: audit.Deny, Rules: []string{rule}, Reason: fmt.Sprintf("The rule %q failed to evaluate: %s", rule, diag.Errors[0].Message)}
 	}
 	if allowed {
-		return d
+		rules, _ := s.explain(diag)
+		return Decision{Outcome: audit.Allow, Rules: rules}
 	}
-	d.Outcome, d.Reason = audit.Deny, "No rule allows this."
-	if len(diag.Reasons) > 0 {
-		d.Reason = s.reasons[diag.Reasons[0].PolicyID]
-		if d.Reason == "" {
-			d.Reason = fmt.Sprintf("The rule %q forbids this.", d.Rules[0])
-		}
-	}
+	d := Decision{Outcome: audit.Deny}
 	if !approved {
-		if allowed, diag := eval(true); bool(allowed) && len(diag.Errors) == 0 {
-			d.Outcome = audit.NeedsApproval
+		if allowed, final := eval(true); len(final.Errors) == 0 {
+			if allowed {
+				d.Outcome = audit.NeedsApproval
+			} else {
+				diag = final // name the rules that no approval can lift
+			}
 		}
 	}
+	d.Rules, d.Reason = s.explain(diag)
 	return d
 }
 
-func (s *Set) rulesOf(diag cedar.Diagnostic) []string {
-	names := make([]string, 0, len(diag.Reasons))
+// explain returns the rules that decided and the reason of the first one.
+func (s *Set) explain(diag cedar.Diagnostic) (rules []string, reason string) {
+	reasons := make(map[string]string)
+	rules = make([]string, 0, len(diag.Reasons))
 	for _, r := range diag.Reasons {
-		names = append(names, s.names[r.PolicyID])
+		name := s.names[r.PolicyID]
+		rules, reasons[name] = append(rules, name), s.reasons[r.PolicyID]
 	}
-	slices.Sort(names)
-	return names
+	if len(rules) == 0 {
+		return rules, "No rule allows this."
+	}
+	slices.Sort(rules)
+	return rules, cmp.Or(reasons[rules[0]], fmt.Sprintf("The rule %q decided this.", rules[0]))
 }

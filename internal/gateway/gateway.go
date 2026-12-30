@@ -89,7 +89,7 @@ func (g *Gateway) serve(api llm.API, handle func(*call, context.Context, *http.R
 			return
 		}
 		defer done()
-		c := &call{Gateway: g, w: w, api: api, caller: caller, agent: caller.Agent, rules: caller.Rules, started: time.Now(), trace: traceOf(r)}
+		c := &call{Gateway: g, w: w, api: api, caller: caller, agent: caller.Agent, rules: caller.Rules, started: time.Now(), trace: trace.ParseContext(r.Header.Get("Traceparent"))}
 		if err := handle(c, ctx, r); err != nil && !c.answered {
 			g.fail(ctx, w, api, err)
 		}

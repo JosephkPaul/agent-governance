@@ -150,7 +150,7 @@ const maxCaptured = 20_000
 
 func (c *call) span(res result, d session.Delta, elapsed time.Duration) trace.Span {
 	s := trace.Span{
-		TraceID: c.trace.id, SpanID: newSpanID(), ParentID: c.trace.parent, SessionID: c.session.ID, AgentID: c.agent.ID, Source: trace.Gateway, Kind: trace.Model,
+		TraceID: c.trace.TraceID, SpanID: trace.NewSpanID(), ParentID: c.trace.ParentID, SessionID: c.session.ID, AgentID: c.agent.ID, Source: trace.Gateway, Kind: trace.Model,
 		Name: string(c.api) + " " + c.target.ModelID, ModelID: c.target.ModelID, Status: trace.OK, StartedAt: store.At(c.started), DurationMS: elapsed.Milliseconds(),
 		TokensIn: res.used.In, TokensCached: res.used.Cached, TokensOut: res.used.Out, CostUSD: d.CostUSD,
 	}

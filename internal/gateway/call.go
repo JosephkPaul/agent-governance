@@ -34,7 +34,7 @@ type call struct {
 	agent    *registry.Agent
 	rules    *control.Snapshot
 	started  time.Time
-	trace    traceContext
+	trace    trace.Context
 	answered bool // the response has begun, so an error can no longer be sent
 
 	want      wanted
@@ -160,7 +160,7 @@ func (c *call) begin(ctx context.Context, r *http.Request, o opening) error {
 		})
 		c.session.Task, c.session.Complexity = class.Task, class.Complexity
 	}
-	c.trace.id = cmp.Or(c.trace.id, traceOfSession(c.session.ID))
+	c.trace.TraceID = cmp.Or(c.trace.TraceID, trace.IDOfSession(c.session.ID))
 	for _, class := range c.agent.Spec.V.DataClasses {
 		if class == "confidential" || class == "restricted" {
 			c.session.Sensitive = true
@@ -206,7 +206,7 @@ func (c *call) inspect(results []llm.ToolResult, failures map[string]string) {
 			continue // the tool gateway has recorded the call itself
 		}
 		span := trace.Span{
-			TraceID: c.trace.id, SpanID: newSpanID(), ParentID: c.trace.parent, SessionID: c.session.ID, AgentID: c.agent.ID, Source: trace.Gateway, Kind: trace.Tool,
+			TraceID: c.trace.TraceID, SpanID: trace.NewSpanID(), ParentID: c.trace.ParentID, SessionID: c.session.ID, AgentID: c.agent.ID, Source: trace.Gateway, Kind: trace.Tool,
 			Name: cmp.Or(res.Tool, "tool"), Tool: res.Tool, Status: trace.OK, StartedAt: store.At(since), DurationMS: max(c.started.Sub(since).Milliseconds(), 0),
 		}
 		// Only the time between two requests is known, which is the longest

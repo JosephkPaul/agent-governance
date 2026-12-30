@@ -185,7 +185,7 @@ func Record(ctx context.Context, tx *store.Tx, s *Session, d Delta, spans ...tra
 	row.Steps, row.Errors, row.Switches = d.Steps, d.Errors, d.Switches
 	row.TokensIn, row.TokensCached, row.TokensOut, row.TokensSaved = d.Tokens.In, d.Tokens.Cached, d.Tokens.Out, d.TokensSaved
 	row.CostUSD, row.SavedUSD = d.CostUSD, d.SavedUSD
-	if err := add(ctx, tx, row); err != nil {
+	if err := add(ctx, tx, row, addAll); err != nil {
 		return err
 	}
 	if len(spans) > 0 {
@@ -196,24 +196,35 @@ func Record(ctx context.Context, tx *store.Tx, s *Session, d Delta, spans ...tra
 	return Count(ctx, tx, s.AgentID, s.ModelID, s.Task, d)
 }
 
-func add(ctx context.Context, tx *store.Tx, row Session) error {
+// addAll adds the counters of a new row to those of a stored session.
+const addAll = `task = excluded.task, complexity = excluded.complexity, model_id = excluded.model_id, deployment_id = excluded.deployment_id,
+	state = excluded.state, capsule = excluded.capsule, steps = sessions.steps + excluded.steps, errors = sessions.errors + excluded.errors,
+	switches = sessions.switches + excluded.switches, tokens_in = sessions.tokens_in + excluded.tokens_in, tokens_cached = sessions.tokens_cached + excluded.tokens_cached,
+	tokens_out = sessions.tokens_out + excluded.tokens_out, tokens_saved = sessions.tokens_saved + excluded.tokens_saved, cost_usd = sessions.cost_usd + excluded.cost_usd,
+	saved_usd = sessions.saved_usd + excluded.saved_usd, untrusted = sessions.untrusted OR excluded.untrusted, sensitive = sessions.sensitive OR excluded.sensitive,
+	last_at = excluded.last_at`
+
+// add stores a session. For a known one, update says what changes.
+func add(ctx context.Context, tx *store.Tx, row Session, update string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO sessions (`+store.Columns[Session]()+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET task = excluded.task, complexity = excluded.complexity, model_id = excluded.model_id, deployment_id = excluded.deployment_id,
-		state = excluded.state, capsule = excluded.capsule, steps = sessions.steps + excluded.steps, errors = sessions.errors + excluded.errors,
-		switches = sessions.switches + excluded.switches, tokens_in = sessions.tokens_in + excluded.tokens_in, tokens_cached = sessions.tokens_cached + excluded.tokens_cached,
-		tokens_out = sessions.tokens_out + excluded.tokens_out, tokens_saved = sessions.tokens_saved + excluded.tokens_saved, cost_usd = sessions.cost_usd + excluded.cost_usd,
-		saved_usd = sessions.saved_usd + excluded.saved_usd, untrusted = sessions.untrusted OR excluded.untrusted, sensitive = sessions.sensitive OR excluded.sensitive,
-		last_at = excluded.last_at`,
+		ON CONFLICT (id) DO UPDATE SET `+update,
 		row.ID, row.AgentID, row.ExternalID, row.Task, row.Complexity, row.ModelID, row.DeploymentID, row.State, row.Capsule, row.Steps, row.Errors, row.Switches,
 		row.TokensIn, row.TokensCached, row.TokensOut, row.TokensSaved, row.CostUSD, row.SavedUSD, row.Untrusted, row.Sensitive, row.Outcome, row.OutcomeTier, row.StartedAt, row.LastAt)
 	return err
 }
 
-// Expose records what a tool result has exposed a session to. Unlike Record it
-// leaves the state alone, which a model call may be changing at the same time.
-func Expose(ctx context.Context, tx *store.Tx, s *Session, untrusted, sensitive bool) error {
-	_, err := tx.Exec(ctx, `UPDATE sessions SET untrusted = untrusted OR ?, sensitive = sensitive OR ?, last_at = ? WHERE id = ?`, untrusted, sensitive, store.Now(), s.ID)
-	return err
+// Observe records a tool call that went through the tool gateway, and what its
+// result has exposed the session to. Unlike Record it leaves the state of a
+// known session alone, which a model call may be changing at the same time.
+func Observe(ctx context.Context, tx *store.Tx, s *Session, untrusted, sensitive bool, span trace.Span) error {
+	s.Untrusted, s.Sensitive, s.LastAt = s.Untrusted || untrusted, s.Sensitive || sensitive, store.Now()
+	if err := add(ctx, tx, *s, `untrusted = sessions.untrusted OR excluded.untrusted, sensitive = sessions.sensitive OR excluded.sensitive, last_at = excluded.last_at`); err != nil {
+		return err
+	}
+	if err := trace.Save(ctx, tx, span); err != nil {
+		return err
+	}
+	return Count(ctx, tx, s.AgentID, s.ModelID, s.Task, Delta{ToolCalls: 1})
 }
 
 // Count adds to the daily counters.
