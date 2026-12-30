@@ -1,0 +1,207 @@
+package llm
+
+import (
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
+	"strings"
+)
+
+var (
+	allowDuplicates  = jsontext.AllowDuplicateNames(true)
+	allowInvalidUTF8 = jsontext.AllowInvalidUTF8(true)
+)
+
+// API names one of the request formats that the gateway accepts.
+type API string
+
+// Supported formats. The gateway understands Chat fully. Responses and
+// Messages are governed and metered, but their content is passed through
+// untouched, because signatures and server-side state depend on it.
+const (
+	ChatAPI       API = "chat"
+	ResponsesAPI  API = "responses"
+	MessagesAPI   API = "messages"
+	EmbeddingsAPI API = "embeddings"
+)
+
+// Path returns the endpoint of an API below the backend's base URL.
+func (a API) Path() string {
+	switch a {
+	case ResponsesAPI:
+		return "/v1/responses"
+	case MessagesAPI:
+		return "/v1/messages"
+	case EmbeddingsAPI:
+		return "/v1/embeddings"
+	}
+	return "/v1/chat/completions"
+}
+
+// Envelope is the part of a pass-through request that the gateway reads and
+// may change. Everything else keeps its exact bytes.
+type Envelope struct {
+	Model           string         `json:"model"`
+	Stream          bool           `json:"stream,omitzero"`
+	MaxTokens       int64          `json:"max_tokens,omitzero"`
+	MaxOutputTokens int64          `json:"max_output_tokens,omitzero"`
+	Extra           jsontext.Value `json:",embed"`
+}
+
+// OutputLimit returns the output cap the client set, or 0.
+func (e *Envelope) OutputLimit() int64 { return max(e.MaxTokens, e.MaxOutputTokens) }
+
+// Opening returns the system prompt and the first user message, which identify
+// the task. It understands the content formats of all pass-through APIs.
+func (e *Envelope) Opening() (system, user string) {
+	var body struct {
+		System       jsontext.Value `json:"system"`
+		Instructions string         `json:"instructions"`
+		Messages     jsontext.Value `json:"messages"`
+		Input        jsontext.Value `json:"input"`
+	}
+	if json.Unmarshal(e.Extra, &body, lenient) != nil {
+		return "", ""
+	}
+	system = body.Instructions + looseText(body.System)
+	turns := body.Messages
+	if len(turns) == 0 {
+		turns = body.Input
+	}
+	if turns.Kind() != '[' {
+		return system, looseText(turns)
+	}
+	var list []struct {
+		Role    string         `json:"role"`
+		Content jsontext.Value `json:"content"`
+	}
+	if json.Unmarshal(turns, &list, lenient) != nil {
+		return system, looseText(turns)
+	}
+	for _, m := range list {
+		if m.Role == User {
+			return system, looseText(m.Content)
+		}
+	}
+	return system, ""
+}
+
+// looseText returns the text in a string or in a list of parts.
+func looseText(v jsontext.Value) string {
+	switch v.Kind() {
+	case '"':
+		var s string
+		_ = json.Unmarshal(v, &s, lenient)
+		return s
+	case '[':
+		var items []jsontext.Value
+		if json.Unmarshal(v, &items, lenient) != nil {
+			return ""
+		}
+		var texts []string
+		for _, item := range items {
+			if item.Kind() == '"' {
+				texts = append(texts, looseText(item))
+				continue
+			}
+			var part struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(item, &part, lenient) == nil && part.Text != "" {
+				texts = append(texts, part.Text)
+			}
+		}
+		return strings.Join(texts, "\n")
+	}
+	return ""
+}
+
+// genericUsage covers the usage objects of all three APIs.
+type genericUsage struct {
+	InputTokens   int64 `json:"input_tokens"`
+	OutputTokens  int64 `json:"output_tokens"`
+	CacheRead     int64 `json:"cache_read_input_tokens"`
+	CacheCreation int64 `json:"cache_creation_input_tokens"`
+	InputDetails  struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
+	PromptTokens int64 `json:"prompt_tokens"`
+}
+
+// Meter reads the usage of a pass-through answer.
+type Meter struct {
+	api     API
+	usage   genericUsage
+	Metered bool
+	Failed  bool
+}
+
+// NewMeter returns a meter for one answer.
+func NewMeter(api API) *Meter { return &Meter{api: api} }
+
+// Tokens returns the usage seen so far.
+func (m *Meter) Tokens() Tokens {
+	u := m.usage
+	if m.api == MessagesAPI {
+		// This API reports cached tokens beside, not within, the input tokens.
+		return Tokens{In: u.InputTokens + u.CacheRead + u.CacheCreation, Cached: u.CacheRead, Out: u.OutputTokens}
+	}
+	return Tokens{In: u.InputTokens + u.PromptTokens, Cached: u.InputDetails.CachedTokens, Out: u.OutputTokens}
+}
+
+// Body reads a complete, non-streamed answer.
+func (m *Meter) Body(body []byte) error {
+	var r struct {
+		Usage  *genericUsage `json:"usage"`
+		Status string        `json:"status"`
+	}
+	if err := json.Unmarshal(body, &r, lenient); err != nil {
+		return errors.New("the backend sent an answer that is not JSON")
+	}
+	m.Failed = r.Status == "failed"
+	m.merge(r.Usage)
+	return nil
+}
+
+// Event reads one event of a streamed answer.
+func (m *Meter) Event(e Event) {
+	var ev struct {
+		Type     string        `json:"type"`
+		Usage    *genericUsage `json:"usage"`
+		Response *struct {
+			Usage *genericUsage `json:"usage"`
+		} `json:"response"`
+		Message *struct {
+			Usage *genericUsage `json:"usage"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(e.Data, &ev, lenient) != nil {
+		return
+	}
+	switch ev.Type {
+	case "error", "response.failed":
+		m.Failed = true
+	}
+	m.merge(ev.Usage)
+	if ev.Response != nil {
+		m.merge(ev.Response.Usage)
+	}
+	if ev.Message != nil {
+		m.merge(ev.Message.Usage)
+	}
+}
+
+// merge keeps the largest value of each counter, because streams repeat and
+// complete the counters as they go.
+func (m *Meter) merge(u *genericUsage) {
+	if u == nil {
+		return
+	}
+	m.Metered = true
+	m.usage.InputTokens = max(m.usage.InputTokens, u.InputTokens)
+	m.usage.OutputTokens = max(m.usage.OutputTokens, u.OutputTokens)
+	m.usage.CacheRead = max(m.usage.CacheRead, u.CacheRead)
+	m.usage.CacheCreation = max(m.usage.CacheCreation, u.CacheCreation)
+	m.usage.InputDetails.CachedTokens = max(m.usage.InputDetails.CachedTokens, u.InputDetails.CachedTokens)
+	m.usage.PromptTokens = max(m.usage.PromptTokens, u.PromptTokens)
+}

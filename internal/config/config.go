@@ -111,20 +111,23 @@ type Retention struct {
 
 // Backend is a server that runs models.
 type Backend struct {
-	Name           string  `yaml:"name"`
-	Kind           string  `yaml:"kind"`
-	URL            string  `yaml:"url"`
-	APIKeyEnv      string  `yaml:"api_key_env"`
-	SelfHosted     *bool   `yaml:"self_hosted"`
-	MaxConcurrency int     `yaml:"max_concurrency"`
-	Models         []Model `yaml:"models"`
+	Name           string `yaml:"name"`
+	Kind           string `yaml:"kind"`
+	URL            string `yaml:"url"`
+	APIKeyEnv      string `yaml:"api_key_env"`
+	SelfHosted     *bool  `yaml:"self_hosted"`
+	MaxConcurrency int64  `yaml:"max_concurrency"`
+	// APIs limits the request formats, for servers that do not offer all of
+	// chat, responses, messages, and embeddings.
+	APIs   []string `yaml:"apis"`
+	Models []Model  `yaml:"models"`
 }
 
 // Model maps a name on a backend to a catalogue entry and sets its price.
 type Model struct {
 	Name        string   `yaml:"name"`
 	Catalog     string   `yaml:"catalog_id"`
-	Context     int      `yaml:"context"`
+	Context     int64    `yaml:"context"`
 	PriceIn     *float64 `yaml:"price_in"`
 	PriceCached *float64 `yaml:"price_cached"`
 	PriceOut    *float64 `yaml:"price_out"`
