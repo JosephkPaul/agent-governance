@@ -127,7 +127,9 @@ func closeAll(listeners []net.Listener) {
 // newServer returns a server without limits for whole requests, because the
 // answer of a model can stream for a long time. Handlers watch for silence.
 func newServer(h http.Handler) *http.Server {
-	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+	// Clients and load balancers must be the ones to close an idle connection,
+	// so that no request arrives just when it closes. They wait up to 2 minutes.
+	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 5 * time.Minute, MaxHeaderBytes: 64 << 10}
 }
 
 // welcome tells the operator what to do next and what is not safe yet.
