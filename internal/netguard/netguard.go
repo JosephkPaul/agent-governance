@@ -72,9 +72,16 @@ func Transport(internal bool) http.RoundTripper {
 			return nil
 		},
 	}
+	// A request gets lost when the server closes an idle connection at the same
+	// moment, so the client closes it first. Servers in Python and Node.js wait
+	// for 5 seconds, and the usual load balancers of hosted services for 60.
+	idle := 50 * time.Second
+	if internal {
+		idle = 4 * time.Second
+	}
 	direct := &http.Transport{
 		DialContext: dialer.DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second,
-		MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second,
+		MaxIdleConnsPerHost: 32, IdleConnTimeout: idle,
 	}
 	proxied := direct.Clone()
 	proxied.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext

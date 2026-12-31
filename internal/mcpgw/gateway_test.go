@@ -378,7 +378,8 @@ func TestFailingToolServer(t *testing.T) {
 	}
 	p.shop.CloseClientConnections()
 	p.shop.Close()
-	for range 4 {
+	p.call(s, "shop__slow", order) // this one may still use the connection that is being closed
+	for range 3 {
 		expect("shop__slow", "The tool server cannot be reached, so the call was not made. Try again later.")
 	}
 }

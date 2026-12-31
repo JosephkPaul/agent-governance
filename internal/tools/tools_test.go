@@ -348,8 +348,12 @@ func TestTokenInTheAddress(t *testing.T) {
 	}
 	f.server.CloseClientConnections()
 	f.server.Close()
-	for i := range 4 { // over the open connection, and without one
-		if err := call(); !errors.Is(err, ErrUnreachable) || strings.Contains(err.Error(), "k+1") || strings.Contains(err.Error(), "team=a") {
+	for i := range 4 {
+		err := call()
+		if err == nil || strings.Contains(err.Error(), "k+1") || strings.Contains(err.Error(), "team=a") {
+			t.Errorf("after %d errors: got %v", i, err)
+		}
+		if i > 0 && !errors.Is(err, ErrUnreachable) { // the first call may still use the connection that is being closed
 			t.Errorf("after %d errors: got %v", i, err)
 		}
 	}
