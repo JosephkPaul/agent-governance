@@ -144,6 +144,7 @@ Single sign-on is not built in yet. Until then, put a proxy with your identity p
 - **What an agent does on its own machine.** Shell commands and file changes that do not go through a tool server are invisible to the gateway until the agent reports them to a model. Run agents in a sandbox.
 - **Wrong answers.** The platform measures which model succeeds more often. It does not check whether one answer is right.
 - **A harmful call that the rules allow.** Rules see the arguments of a call, not the intention behind it.
+- **Tool servers that need a person to sign in.** The gateway uses one fixed token for each server. It cannot go through the sign-in page that some hosted servers require.
 - **Agents that talk to each other directly.** The Agent2Agent protocol (A2A) is not supported yet.
 - **Several organisations in one installation.** Teams share one platform, and all people with an account can see all agents.
 - **An independent review.** Nobody outside the project has audited the code yet.
