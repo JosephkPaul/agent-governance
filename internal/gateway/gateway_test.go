@@ -161,6 +161,8 @@ var cards = []catalog.Card{
 		Price: catalog.Price{In: 0.1, Cached: 0.02, Out: 0.4}, Benchmarks: []catalog.Benchmark{{Name: "SWE-Bench Pro", Score: 30}}},
 	{ID: "lab/large", Name: "Large", Kind: catalog.Chat, License: "MIT", Released: "2026-10-01", Context: 32000, Tools: true, Inputs: []string{"text", "image"},
 		Price: catalog.Price{In: 1, Cached: 0.2, Out: 4}, Benchmarks: []catalog.Benchmark{{Name: "SWE-Bench Pro", Score: 70}}},
+	{ID: "lab/middle", Name: "Middle", Kind: catalog.Chat, License: "MIT", Released: "2026-08-01", Context: 32000, Tools: true, Inputs: []string{"text"},
+		Price: catalog.Price{In: 0.3, Cached: 0.06, Out: 1.2}, Benchmarks: []catalog.Benchmark{{Name: "SWE-Bench Pro", Score: 50}}},
 	{ID: "lab/closed", Name: "Closed", Kind: catalog.Chat, License: "some-lab-community", Released: "2026-10-01", Context: 32000, Tools: true, Price: catalog.Price{In: 1, Cached: 1, Out: 1}},
 	{ID: "lab/embed", Name: "Embed", Kind: catalog.Embedding, License: "MIT", Context: 8000},
 }
@@ -531,6 +533,48 @@ func TestStuckSessionMovesToStrongerModelAndBack(t *testing.T) {
 	resp, _ = p.chat(200, conversation(6, fail), named...)
 	if got, why := resp.Header.Get("X-Agentgov-Model"), resp.Header.Get("X-Agentgov-Decision"); got != "lab/small" || why != router.ReasonRollback {
 		t.Errorf("got %s because of %q", got, why)
+	}
+}
+
+// When the server of the stronger model fails for a moment, another model
+// answers. The work must neither go back to the model that was stuck nor stay
+// with the second best.
+func TestStrongerModelGetsTheWorkBack(t *testing.T) {
+	m := newModels(t, "lab/small", "lab/middle", "lab/large")
+	p := newPlatform(t, storetest.Open(t), func(c *config.Config) { c.Limits.RepeatedCalls, c.Routing.CostWeight = 0, 1 }, m)
+	for steps, want := range []struct {
+		down          bool
+		model, reason string
+	}{
+		{false, "lab/small", router.ReasonBest},
+		{false, "lab/small", ""},
+		{false, "lab/small", ""},
+		{true, "lab/small", ""}, // it has failed three times, and nobody can help yet
+		{false, "lab/large", router.ReasonEscalation},
+		{true, "lab/middle", router.ReasonFailover},
+		{true, "lab/middle", ""},
+		{false, "lab/large", router.ReasonReturn},
+		{false, "lab/large", ""},
+	} {
+		m.respond(func(r llm.Request) (int, string) {
+			if want.down && r.Model == "lab/large" {
+				return 503, `{}`
+			}
+			return 200, bashCall
+		})
+		resp, _ := p.chat(200, conversation(steps, func(int) string {
+			return "--- FAIL: TestDate (0.00s)\n    date_test.go:41: got 2026-02-30, want an error\nFAIL"
+		}), "X-AgentGov-Session", "bug-43")
+		if model, reason := resp.Header.Get("X-Agentgov-Model"), resp.Header.Get("X-Agentgov-Decision"); model != want.model || reason != want.reason {
+			t.Errorf("after %d steps: got %s because of %q, want %s because of %q", steps, model, reason, want.model, want.reason)
+		}
+		if want.reason == router.ReasonFailover && len(m.last().Messages) > 10 {
+			t.Error("the model that stands in sees the attempts that were hidden from the stronger one")
+		}
+	}
+	outcomes, err := store.Select[learn.Outcome](t.Context(), p.DB, `SELECT `+store.Columns[learn.Outcome]()+` FROM outcomes`)
+	if err != nil || len(outcomes) != 1 || outcomes[0].ModelID != "lab/small" {
+		t.Errorf("only one model was stuck, got %+v, %v", outcomes, err)
 	}
 }
 

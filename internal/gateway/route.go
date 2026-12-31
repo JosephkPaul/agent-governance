@@ -3,6 +3,7 @@ package gateway
 import (
 	"cmp"
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -224,7 +225,7 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 	size := sizes.of(s.ModelID)(viewed)
 	_, output := c.room(cmp.Or(current, first(options)), req.OutputLimit())
 	query := c.query(expected(size, output, len(req.Tools) > 0))
-	move := c.reasonToMove(req, options, current, size, &query)
+	move := c.reasonToMove(req, options, current, size, len(excluded) > 0, &query)
 	var stay *plan
 	if current != nil {
 		var roomy bool
@@ -259,10 +260,15 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 			}
 		}
 		window, output := c.room(d, req.OutputLimit())
-		measure := sizes.of(d.ModelID)
+		measure, same := sizes.of(d.ModelID), d.ModelID == s.ModelID
 		switch {
-		case d.ModelID == s.ModelID && !move.fresh && measure(viewed)+output <= window:
-			p.view, p.since = st.View, st.Since // the same model on another server
+		case (same || st.Stuck != "") && !move.fresh && measure(viewed)+output <= window:
+			// The same model on another server, or one that stands in for the
+			// model that took over. What was hidden from that one stays hidden.
+			p.view = st.View
+			if same {
+				p.since = st.Since
+			}
 			return p, nil
 		case s.DeploymentID == "" && measure(req.Messages)+output <= window:
 			return p, nil
@@ -325,17 +331,14 @@ type move struct {
 }
 
 // reasonToMove looks for a reason to choose a model for this request. The
-// reason can change what the router is asked for.
-func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deployment, current *control.Deployment, size int64, q *router.Query) move {
+// reason can change what the router is asked for. When a server has failed
+// already, the current model answers, and the next request tries again.
+func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deployment, current *control.Deployment, size int64, failed bool, q *router.Query) move {
 	s, st := c.session, &c.session.State.V
-	others := make([]*control.Deployment, 0, len(options))
-	for _, d := range options {
-		if d.ID != st.Rejected {
-			others = append(others, d)
-		}
-	}
-	if len(others) == 0 {
-		others = append(others, first(options))
+	others := without(slices.Collect(maps.Values(options)), func(d *control.Deployment) bool { return d.ID == st.Rejected })
+	if st.Stuck != "" { // the task is hard, however easy it looked at first
+		q.Mode, q.Complexity = router.PreferSkill, router.High
+		others = without(others, func(d *control.Deployment) bool { return d.ModelID == st.Stuck })
 	}
 	switch {
 	case s.DeploymentID == "":
@@ -345,20 +348,30 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 	case current == nil:
 		return move{to: others, reason: router.ReasonFailover}
 	case st.Rejected == current.ID:
-		if previous := options[st.Previous]; previous != nil {
+		if previous := options[st.Previous]; slices.Contains(others, previous) {
 			others = []*control.Deployment{previous}
 		}
 		if len(others) == 1 && others[0] == current {
 			return move{}
 		}
 		return move{to: others, reason: router.ReasonRollback}
+	case c.want.models != nil:
+		return move{} // the client insists on this model
+	case st.Stuck != "":
+		// The model that took over keeps the work. When its server failed and
+		// another one had to stand in, it comes back.
+		others = slices.DeleteFunc(others, func(d *control.Deployment) bool { return d.ModelID != st.Rescuer })
+		if failed || s.ModelID == st.Rescuer || len(others) == 0 {
+			return move{}
+		}
+		return move{to: others, reason: router.ReasonReturn}
 	}
-	if c.want.models != nil || st.Canary > 0 {
-		return move{} // the client insists on this model, or it has only just taken over
+	if failed || st.Canary > 0 {
+		return move{} // the current model has only just taken over
 	}
-	if _, stuck := continuity.Stuck(req.Messages); stuck && st.Stuck == "" {
+	if _, stuck := continuity.Stuck(req.Messages); stuck {
 		hard := *q
-		hard.Mode, hard.Complexity = router.PreferSkill, router.High // however easy the task looked at first
+		hard.Mode, hard.Complexity = router.PreferSkill, router.High
 		if better := c.better(others, current, hard); len(better) > 0 {
 			*q = hard
 			return move{to: better, reason: router.ReasonEscalation, fresh: true}
@@ -378,6 +391,14 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 		}
 	}
 	return move{}
+}
+
+// without leaves out deployments, unless none would remain.
+func without(list []*control.Deployment, unwanted func(*control.Deployment) bool) []*control.Deployment {
+	if rest := slices.DeleteFunc(slices.Clone(list), unwanted); len(rest) > 0 {
+		return rest
+	}
+	return list
 }
 
 // better returns the candidates that are expected to do clearly better at the
@@ -472,6 +493,9 @@ func (c *call) adopt(p *plan) {
 			st.Stuck, c.abandoned = s.ModelID, s.ModelID
 		case router.ReasonRollback:
 			st.Canary, st.Previous = 0, ""
+		}
+		if p.reason == router.ReasonEscalation || s.ModelID == st.Rescuer && p.reason != router.ReasonFailover {
+			st.Rescuer = p.target.ModelID // after a failure, the target only stands in for it
 		}
 	}
 	if s.DeploymentID == "" {

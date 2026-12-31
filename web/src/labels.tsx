@@ -99,6 +99,7 @@ export const reasons: Record<string, string> = {
   requested: 'The agent asked for it',
   failover: 'The other server failed',
   escalation: 'The work was stuck',
+  return: 'The stronger model answers again',
   context_overflow: 'The conversation became too long',
   idle_session: 'Chosen again after a long pause',
   budget_pressure: 'The budget is nearly used',

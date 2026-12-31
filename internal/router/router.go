@@ -26,6 +26,7 @@ const (
 	ReasonRequested  = "requested"
 	ReasonFailover   = "failover"
 	ReasonEscalation = "escalation"
+	ReasonReturn     = "return"
 	ReasonOverflow   = "context_overflow"
 	ReasonIdle       = "idle_session"
 	ReasonBudget     = "budget_pressure"
