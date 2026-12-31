@@ -285,6 +285,7 @@ function ServerForm({ server, onClose, onDone }: { server?: ToolServer; onClose:
           onChange={(v) => set('url', v)}
           required
           placeholder="https://tools.example.com/mcp"
+          hint="If the server expects its key in the address, write {token} there and enter the key below."
         />
         <Text
           label="Access token"

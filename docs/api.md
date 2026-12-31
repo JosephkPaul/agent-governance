@@ -190,7 +190,7 @@ A registration:
 | Endpoint | Purpose | Role |
 |---|---|---|
 | `GET /servers` | tool servers with their tools | viewer |
-| `POST /servers`, `PUT /servers/{id}` | `{"name", "url", "token", "internal", "enabled"}` | administrator |
+| `POST /servers`, `PUT /servers/{id}` | `{"name", "url", "token", "internal", "enabled"}`; the address may contain `{token}` | administrator |
 | `DELETE /servers/{id}` | remove a server | administrator |
 | `POST /servers/refresh` | ask all servers for their tools now | operator |
 | `POST /tools/{id}/decide` | `{"status", "effect", "open_world", "sensitive", "hash"}` review a tool | approver |

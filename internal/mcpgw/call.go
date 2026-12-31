@@ -23,6 +23,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/registry"
 	"github.com/JosephkPaul/agent-governance/internal/session"
 	"github.com/JosephkPaul/agent-governance/internal/store"
+	"github.com/JosephkPaul/agent-governance/internal/tools"
 	"github.com/JosephkPaul/agent-governance/internal/trace"
 )
 
@@ -342,7 +343,10 @@ func (c *call) forward(ctx context.Context, t *control.Tool, args jsontext.Value
 	received, err := c.Tools.Call(timed, c.agent.ID, t.Server, t.Name, args, map[string]any{"traceparent": c.trace.Header(spanID)})
 	var out *result
 	var signs []string
-	failure := ""
+	failure, doubt := "", ""
+	if t.Effect != policy.Read {
+		doubt = " It may have taken effect, so check that before you try again."
+	}
 	switch {
 	case err == nil:
 		out, signs = clean(received)
@@ -351,14 +355,19 @@ func (c *call) forward(ctx context.Context, t *control.Tool, args jsontext.Value
 		}
 	case ctx.Err() != nil:
 		failure = "the call was ended: " + context.Cause(ctx).Error()
-		out = problem("The gateway ended the call. It may have taken effect. %v", context.Cause(ctx))
+		out = problem("The gateway ended the call.%s %v", doubt, context.Cause(ctx))
+	case errors.Is(err, tools.ErrUnreachable):
+		failure = err.Error()
+		out = problem("The tool server cannot be reached, so the call was not made. Try again later.")
 	case errors.Is(err, context.DeadlineExceeded):
 		failure = "the tool server did not answer in time"
-		out = problem("The tool did not answer within %s. The call may have taken effect, so check that before you try again.", maxDuration)
+		out = problem("The tool did not answer within %s.%s", maxDuration, doubt)
 	default:
 		failure = err.Error()
+		out = problem("The tool server did not complete the call.%s", doubt)
+	}
+	if err != nil {
 		c.Log.Warn("a tool call failed", "tool", t.Public, "error", err)
-		out = problem("The tool server could not complete the call: %v", err)
 	}
 	attributes := map[string]any{"effect": t.Effect}
 	if len(signs) > 0 {
@@ -383,7 +392,7 @@ func (c *call) forward(ctx context.Context, t *control.Tool, args jsontext.Value
 		// Without the record nobody would know what this session has seen.
 		c.Log.Error("cannot record the result of a tool call", "error", err)
 		c.Rules.Unrecorded()
-		out = problem("The gateway cannot record what this tool returned, so it withholds the answer. The call may have taken effect.")
+		out = problem("The gateway cannot record what this tool returned, so it withholds the answer.%s", doubt)
 	}
 	c.count(t.Public, status, span)
 	return out

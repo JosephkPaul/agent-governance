@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -9,15 +10,23 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/JosephkPaul/agent-governance/internal/config"
 	"github.com/JosephkPaul/agent-governance/internal/guard"
 	"github.com/JosephkPaul/agent-governance/internal/ids"
 	"github.com/JosephkPaul/agent-governance/internal/netguard"
@@ -38,12 +47,17 @@ type connKey struct{ principal, server string }
 type conn struct {
 	once    sync.Once
 	session *mcp.ClientSession
+	wire    *wire // nil for a command
 	err     error
 	used    time.Time
 }
 
 // idle is how long an unused connection stays open.
 const idle = 10 * time.Minute
+
+// ErrUnreachable means that there is no connection to the server, so that a
+// call was not made.
+var ErrUnreachable = errors.New("the tool server cannot be reached")
 
 func newPool(m *Manager) *pool {
 	p := &pool{m: m, conns: make(map[connKey]*conn), done: make(chan struct{})}
@@ -92,10 +106,36 @@ func (p *pool) closeWhere(match func(connKey, *conn) bool) {
 	}
 }
 
-// get returns the connection of a principal to a server and opens it first if
-// necessary.
-func (p *pool) get(principal string, s *Server) (*mcp.ClientSession, error) {
-	key := connKey{principal, s.ID}
+// use sends a request on the connection of a principal to a server. A server
+// that does not know the connection any more has refused the request without
+// running it, so a new connection gets another try. Nothing else is repeated,
+// because the call may have taken effect.
+func (p *pool) use(principal string, s *Server, request func(*mcp.ClientSession) error) error {
+	for attempt := 0; ; attempt++ {
+		c, err := p.get(connKey{principal, s.ID}, s)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrUnreachable, err)
+		}
+		if err = request(c.session); err == nil {
+			return nil
+		}
+		forgotten := errors.Is(err, errForgotten)
+		if forgotten || errors.Is(err, mcp.ErrConnectionClosed) || c.wire != nil && c.wire.failed.Load() > 1 {
+			p.closeWhere(func(_ connKey, o *conn) bool { return o == c })
+		}
+		if forgotten && attempt == 0 {
+			continue
+		}
+		var network *net.OpError
+		if forgotten || errors.As(err, &network) && network.Op == "dial" {
+			return fmt.Errorf("%w: %w", ErrUnreachable, netguard.Cause(err))
+		}
+		return netguard.Cause(err)
+	}
+}
+
+// get returns a connection and opens it first if necessary.
+func (p *pool) get(key connKey, s *Server) (*conn, error) {
 	p.mu.Lock()
 	c := p.conns[key]
 	if c == nil {
@@ -104,11 +144,18 @@ func (p *pool) get(principal string, s *Server) (*mcp.ClientSession, error) {
 	}
 	c.used = time.Now()
 	p.mu.Unlock()
-	c.once.Do(func() { c.session, c.err = p.m.connect(s) })
+	c.once.Do(func() {
+		if c.err = p.m.connect(s, c); c.err == nil {
+			go func() {
+				_ = c.session.Wait() // for the end of the connection, on either side
+				p.forget(key, c)
+			}()
+		}
+	})
 	if c.err != nil {
 		p.forget(key, c)
 	}
-	return c.session, c.err
+	return c, c.err
 }
 
 func (p *pool) forget(key connKey, c *conn) {
@@ -119,20 +166,84 @@ func (p *pool) forget(key connKey, c *conn) {
 	}
 }
 
-// bearer adds the server's own credential. The token of the calling agent is
-// never passed on.
-type bearer struct {
-	token string
-	next  http.RoundTripper
+// wire carries the messages of a connection over HTTP.
+type wire struct {
+	token     string // the server's own credential; the one of the agent is never passed on
+	inAddress bool   // the server expects it there
+	next      http.RoundTripper
+	failed    atomic.Int32 // requests in a row that the server did not answer properly
 }
 
-func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+b.token)
-	return b.next.RoundTrip(r)
+func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
+	if w.token != "" {
+		r = r.Clone(r.Context())
+		if w.inAddress {
+			r.URL.Path, r.URL.RawPath = strings.ReplaceAll(r.URL.Path, config.TokenPlace, w.token), ""
+			r.URL.RawQuery = strings.ReplaceAll(r.URL.RawQuery, config.TokenPlace, url.QueryEscape(w.token))
+		} else {
+			r.Header.Set("Authorization", "Bearer "+w.token)
+		}
+	}
+	resp, err := w.next.RoundTrip(r)
+	switch {
+	case r.Context().Err() != nil: // the caller does not wait for the answer
+	case err != nil || resp.StatusCode >= http.StatusBadRequest:
+		w.failed.Add(1)
+	default:
+		w.failed.Store(0)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if r.Method == http.MethodPost && r.Header.Get("Mcp-Session-Id") != "" && forgets(resp) {
+		_ = resp.Body.Close()
+		return nil, errForgotten
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		resp.Body = &bounded{resp.Body, maxAnswer}
+	}
+	return resp, nil
 }
 
-func (m *Manager) connect(s *Server) (*mcp.ClientSession, error) {
+// bounded ends an answer that would fill the memory. The MCP library reads an
+// answer in one piece however long it is, and only limits events of a stream.
+type bounded struct {
+	io.ReadCloser
+	left int64
+}
+
+const maxAnswer = mcp.DefaultMaxEventSize
+
+func (b *bounded) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		return 0, fmt.Errorf("the answer is longer than %d MB", maxAnswer>>20)
+	}
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.left)])
+	b.left -= int64(n)
+	return n, err
+}
+
+var (
+	errForgotten = errors.New("the tool server does not know the connection any more")
+	forgottenRE  = regexp.MustCompile(`(?i)session|not initialized`)
+)
+
+// forgets reports whether a server does not know the connection any more, for
+// example after a restart. The MCP library recognises some of these answers,
+// but not those of all versions of the official libraries, and then an agent
+// would never get a new connection. The protocol asks for 404. Servers that
+// follow older examples answer 400.
+func forgets(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusBadRequest {
+		return resp.StatusCode == http.StatusNotFound
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return forgottenRE.Match(body)
+}
+
+func (m *Manager) connect(s *Server, c *conn) error {
 	client := mcp.NewClient(&mcp.Implementation{Name: "agentgov", Version: "1"}, &mcp.ClientOptions{
 		Logger: m.log, Capabilities: &mcp.ClientCapabilities{},
 	})
@@ -140,7 +251,7 @@ func (m *Manager) connect(s *Server) (*mcp.ClientSession, error) {
 	if s.Transport == Stdio {
 		w := m.stdio[s.Name]
 		if len(w.Command) == 0 {
-			return nil, errors.New("the configuration file no longer has a command for this server")
+			return errors.New("the configuration file no longer has a command for this server")
 		}
 		cmd := exec.Command(w.Command[0], w.Command[1:]...) //nolint:gosec,noctx // set in the configuration file, and runs as long as the platform
 		// The command gets the variables it needs to start, not the secrets of
@@ -157,12 +268,11 @@ func (m *Manager) connect(s *Server) (*mcp.ClientSession, error) {
 	} else {
 		token, err := m.keys.Decrypt("mcp:"+s.ID, s.Credential)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		http := netguard.Client(s.Internal, 0)
-		if token != "" {
-			http.Transport = bearer{token, http.Transport}
-		}
+		c.wire = &wire{token: token, inAddress: strings.Contains(s.URL, config.TokenPlace), next: http.Transport}
+		http.Transport = c.wire
 		transport = &mcp.StreamableClientTransport{Endpoint: s.URL, HTTPClient: http, DisableStandaloneSSE: true}
 	}
 	// The connection outlives the request that opens it, so only the
@@ -170,34 +280,36 @@ func (m *Manager) connect(s *Server) (*mcp.ClientSession, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	timer := time.AfterFunc(connectTimeout, cancel)
 	defer timer.Stop()
-	session, err := client.Connect(ctx, transport, nil)
-	if err != nil {
+	var err error
+	if c.session, err = client.Connect(ctx, transport, nil); err != nil {
 		cancel()
-		return nil, fmt.Errorf("connect to %s: %w", s.Name, err)
+		return fmt.Errorf("connect to %s: %w", s.Name, netguard.Cause(err))
 	}
-	return session, nil
+	return nil
 }
 
 // Call calls a tool on behalf of a principal. Meta carries trace information.
+// Whatever the server says about the call is a result, also when it is an
+// error. An error means that the server did not answer.
 func (m *Manager) Call(ctx context.Context, principal string, s *Server, tool string, args jsontext.Value, meta map[string]any) (*mcp.CallToolResult, error) {
-	for attempt := 0; ; attempt++ {
-		session, err := m.pool.get(principal, s)
-		if err != nil {
-			return nil, err
-		}
-		result, err := session.CallTool(ctx, &mcp.CallToolParams{Meta: meta, Name: tool, Arguments: args})
-		if err == nil {
-			return result, nil
-		}
-		gone := errors.Is(err, mcp.ErrSessionMissing) // the server refused the call without running it
-		if gone || errors.Is(err, mcp.ErrConnectionClosed) {
-			m.pool.closeWhere(func(k connKey, c *conn) bool { return k == connKey{principal, s.ID} && c.session == session })
-		}
-		if !gone || attempt > 0 {
-			return nil, err
-		}
+	var result *mcp.CallToolResult
+	err := m.pool.use(principal, s, func(session *mcp.ClientSession) (err error) {
+		result, err = session.CallTool(ctx, &mcp.CallToolParams{Meta: meta, Name: tool, Arguments: args})
+		return err
+	})
+	var answer *jsonrpc.Error
+	if errors.As(err, &answer) && answer.Code != codeClosing && answer.Code != codeRejected && !errors.Is(err, ErrUnreachable) {
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: answer.Message}}}, nil
 	}
+	return result, err
 }
+
+// The MCP library uses these codes for failures of the connection. All others
+// come from the server.
+const (
+	codeClosing  = -32004
+	codeRejected = -32005
+)
 
 // offered is the result of asking one server for its tools.
 type offered struct {
@@ -248,26 +360,25 @@ func (m *Manager) Refresh(ctx context.Context) (bool, error) {
 func (m *Manager) ask(ctx context.Context, s *Server) ([]Definition, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	session, err := m.pool.get("", s)
-	if err != nil {
-		return nil, err
-	}
 	var out []Definition
-	for t, err := range session.Tools(ctx, nil) {
-		if err != nil {
-			m.pool.closeWhere(func(k connKey, c *conn) bool { return c.session == session })
-			return nil, err
+	err := m.pool.use("", s, func(session *mcp.ClientSession) error {
+		out = nil
+		for t, err := range session.Tools(ctx, nil) {
+			if err != nil {
+				return err
+			}
+			if len(out) == maxTools {
+				return fmt.Errorf("the server offers more than %d tools", maxTools)
+			}
+			d, err := definitionOf(t)
+			if err != nil {
+				return err
+			}
+			out = append(out, d)
 		}
-		if len(out) == maxTools {
-			return nil, fmt.Errorf("the server offers more than %d tools", maxTools)
-		}
-		d, err := definitionOf(t)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 func definitionOf(t *mcp.Tool) (Definition, error) {

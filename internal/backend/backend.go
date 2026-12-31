@@ -173,8 +173,8 @@ func (m *Manager) apply(b *Backend, in Input) error {
 		return fmt.Errorf("%w: use lower-case letters, digits, and dashes in the name", ErrInvalid)
 	case in.Kind != Ollama && in.Kind != OpenAI:
 		return fmt.Errorf("%w: kind must be %q or %q", ErrInvalid, Ollama, OpenAI)
-	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil:
-		return fmt.Errorf("%w: enter an http(s) URL without credentials", ErrInvalid)
+	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "":
+		return fmt.Errorf("%w: enter an http(s) URL without credentials and parameters", ErrInvalid)
 	case in.MaxConcurrency < 0:
 		return fmt.Errorf("%w: max_concurrency must not be negative", ErrInvalid)
 	}

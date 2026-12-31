@@ -18,6 +18,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/catalog"
 	"github.com/JosephkPaul/agent-governance/internal/config"
 	"github.com/JosephkPaul/agent-governance/internal/ids"
+	"github.com/JosephkPaul/agent-governance/internal/netguard"
 	"github.com/JosephkPaul/agent-governance/internal/store"
 )
 
@@ -279,7 +280,7 @@ func (m *Manager) call(ctx context.Context, limit time.Duration, b *Backend, key
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return netguard.Cause(err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // read errors surface below
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))

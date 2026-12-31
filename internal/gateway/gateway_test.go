@@ -347,6 +347,13 @@ func TestFailover(t *testing.T) {
 	if !strings.Contains(body, codeUnavailable) || resp.Header.Get("Retry-After") == "" {
 		t.Errorf("got %s", body)
 	}
+	for _, m := range []*models{broken, healthy} {
+		m.CloseClientConnections()
+		m.Close()
+	}
+	if _, body = p.chat(503, `{"model":"lab/small","messages":[{"role":"user","content":"Hi"}]}`); !strings.Contains(body, "connection to the model server failed") || strings.Contains(body, "127.0.0.1") {
+		t.Errorf("agents need not know the address of a server, got %s", body)
+	}
 }
 
 func TestFailoverIsNamedOnTheFirstRequest(t *testing.T) {

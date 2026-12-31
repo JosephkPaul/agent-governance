@@ -51,7 +51,7 @@ func refusalOf(ctx context.Context, err error) *access.Refusal {
 		}
 		return r
 	case errors.As(err, &unavailable):
-		r := access.Refuse(http.StatusServiceUnavailable, codeUnavailable, "No model server could answer: %s", unavailable)
+		r := access.Refuse(http.StatusServiceUnavailable, codeUnavailable, "No model server could answer: %s", unavailable.Reason())
 		r.RetryAfter = max(unavailable.RetryAfter, time.Second)
 		return r
 	case errors.As(err, &tooLarge):

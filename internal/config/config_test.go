@@ -97,19 +97,40 @@ func TestExampleShowsTheDefaults(t *testing.T) {
 
 func TestLoadRejectsMistakes(t *testing.T) {
 	for body, want := range map[string]string{
-		"guard: {redact_secret: false}":                           "redact_secret",
-		"gateway: {listen: 8080}":                                 "gateway.listen",
-		"routing: {explore: 2}":                                   "routing.explore",
-		"backends: [{name: A, kind: ollama, url: 'http://x'}]":    "lower-case",
-		"backends: [{name: a, kind: ollama, url: 'file:///x'}]":   "http(s)",
-		"mcp_servers: [{name: a, url: 'http://x', command: [y]}]": "either url or command",
-		"lifecycle: {key_days: 0}":                                "key_days must be at least 1",
-		"limits: {steps_per_session: -1}":                         "steps_per_session must not be negative",
-		"catalog: {url: models.dev}":                              "catalog.url",
+		"guard: {redact_secret: false}":                                                           "redact_secret",
+		"gateway: {listen: 8080}":                                                                 "gateway.listen",
+		"routing: {explore: 2}":                                                                   "routing.explore",
+		"backends: [{name: A, kind: ollama, url: 'http://x'}]":                                    "lower-case",
+		"backends: [{name: a, kind: ollama, url: 'file:///x'}]":                                   "http(s)",
+		"mcp_servers: [{name: a, url: 'http://x', command: [y]}]":                                 "either url or command",
+		"mcp_servers: [{name: a, url: 'https://x/?key=abc'}]":                                     "contains a key",
+		"lifecycle: {key_days: 0}":                                                                "key_days must be at least 1",
+		"limits: {steps_per_session: -1}":                                                         "steps_per_session must not be negative",
+		"catalog: {url: models.dev}":                                                              "catalog.url",
 		"backends: [{name: a, kind: ollama, url: 'http://x', models: [{name: m, price_in: -1}]}]": "price of \"m\"",
 	} {
 		if _, err := Load(write(t, body)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Load(%s) = %v, want an error about %q", body, err, want)
 		}
+	}
+}
+
+func TestServerURL(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://tools.example/mcp":                        "",
+		"https://tools.example/mcp?team=sales&monkeys=2":   "",
+		"https://tools.example/mcp?apiKey={token}":         "",
+		"https://tools.example/s/{token}/mcp":              "",
+		"ftp://tools.example":                              "http(s)",
+		"https://ana:secret@tools.example/mcp":             "without credentials",
+		"https://tools.example/mcp?shopApiKey=sk-1234":     "write shopApiKey={token}",
+		"https://tools.example/mcp?a=1&access_token=x&b=2": "write access_token={token}",
+	} {
+		if _, err := ServerURL(address, true); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", address, err, want)
+		}
+	}
+	if _, err := ServerURL("https://tools.example/mcp?key={token}", false); err == nil {
+		t.Error("an address with a place for a token needs one")
 	}
 }

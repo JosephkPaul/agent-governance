@@ -23,7 +23,10 @@ backends:
 mcp_servers: []
   # - name: github
   #   url: https://api.githubcopilot.com/mcp/
-  #   token_env: GITHUB_TOKEN
+  #   token_env: GITHUB_TOKEN          # name of the variable that holds the token
+  # - name: search
+  #   url: "https://search.example/mcp?key={token}"  # for servers that expect it in the address
+  #   token_env: SEARCH_TOKEN
   # - name: files
   #   command: [npx, -y, "@modelcontextprotocol/server-filesystem", /srv/shared]
   #   trust_tools: false               # true approves the tools found at first contact

@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -201,24 +200,24 @@ func (m *Manager) Save(ctx context.Context, actor, id string, in Input) (Server,
 			}
 		}
 		in.URL = strings.TrimSpace(in.URL)
-		u, err := url.Parse(in.URL)
+		switch {
+		case in.Token != nil:
+			s.Credential = m.keys.Encrypt("mcp:"+s.ID, *in.Token)
+		case in.URL != s.URL:
+			s.Credential = "" // a stored token must not go to a new address unseen
+		}
+		u, err := config.ServerURL(in.URL, s.Credential != "")
 		switch {
 		case !config.ValidName(in.Name):
 			return fmt.Errorf("%w: use lower-case letters, digits, and dashes in the name", ErrInvalid)
-		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil:
-			return fmt.Errorf("%w: enter an http(s) URL without credentials", ErrInvalid)
+		case err != nil:
+			return fmt.Errorf("%w: %w", ErrInvalid, err)
 		case u.Scheme == "http" && !in.Internal:
 			return fmt.Errorf("%w: a server outside your network needs https", ErrInvalid)
 		case id != "" && in.Name != s.Name:
 			return fmt.Errorf("%w: the name cannot change, because permissions refer to it", ErrInvalid)
 		}
-		if in.URL != s.URL && in.Token == nil {
-			s.Credential = "" // a stored token must not go to a new address unseen
-		}
 		s.Name, s.URL, s.Internal, s.Enabled = in.Name, in.URL, in.Internal, in.Enabled
-		if in.Token != nil {
-			s.Credential = m.keys.Encrypt("mcp:"+s.ID, *in.Token)
-		}
 		var taken int
 		if err := store.Scalar(ctx, tx, &taken, `SELECT COUNT(*) FROM mcp_servers WHERE name = ? AND id <> ?`, s.Name, s.ID); err != nil {
 			return err

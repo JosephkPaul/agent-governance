@@ -51,9 +51,10 @@ The tool gateway speaks the Model Context Protocol (MCP) on both sides. For ever
 
 - **Tools are reviewed before use.** A person sees the description and the schema of a new tool, and states what it does: read, write, or destructive. A tool whose definition changes is blocked until somebody has looked at the difference. This stops servers that show harmless descriptions first and change them later.
 - **Agents see only what they may use.** A tool that is not granted does not appear in the list.
-- **The agent's credentials end at the gateway.** The gateway uses its own credentials for the tool server. An agent never sees them, and its own key is never passed on.
+- **The agent's credentials end at the gateway.** The gateway uses its own credentials for the tool server. An agent never sees them, and its own key is never passed on. Where a server expects its key in the address, write `{token}` in its place: the key is stored encrypted, and nobody can read it in an address, an error message, or the log.
 - **Approvals fit one call.** A person approves a call with exactly these arguments, for one use. Before the call runs, the rules and the tool are checked again.
-- **Results are cleaned.** Characters that people cannot see but models read are removed. Signs of injected instructions mark the session as untrusted.
+- **Results are cleaned**, error messages of the server too. Characters that people cannot see but models read are removed. Signs of injected instructions mark the session as untrusted.
+- **A call never runs twice by itself.** After a restart of a tool server, agents get a new connection. The gateway repeats a call only if the server has refused it without running it. Otherwise the agent learns that the call may have taken effect.
 - **Outgoing connections are checked** when they are dialled, after name resolution. Cloud metadata addresses are always refused, private addresses unless an administrator marked the server as internal, and redirects are not followed.
 
 If the audit log cannot store a call, the call does not happen.

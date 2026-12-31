@@ -115,6 +115,23 @@ await step('a changed tool shows what changed, and blocking it works', async () 
   assert.equal(tool.status, 'blocked')
 })
 
+await step('the key of a tool server does not stay in its address', async () => {
+  await open('/tools', 'Tools')
+  await button('Connect a server').click()
+  await dialog().getByLabel('Name').fill('search')
+  await dialog().getByRole('textbox', { name: 'Address' }).fill('https://search.example/mcp?searchApiKey=sk-1234')
+  await dialog().locator('button[type=submit]').click()
+  await seen(/searchApiKey=\{token\} instead/, dialog())
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/server-key.png` })
+  await dialog().getByRole('textbox', { name: 'Address' }).fill('https://search.example/mcp?searchApiKey={token}')
+  await dialog().getByLabel('Access token').fill('sk-1234')
+  await dialog().locator('button[type=submit]').click()
+  await dialog().waitFor({ state: 'detached' })
+  const saved = (await api('/servers')).find((s) => s.name === 'search')
+  assert.equal(saved.url, 'https://search.example/mcp?searchApiKey={token}')
+  assert(saved.has_token)
+})
+
 await step('approving a call lets the agent go on', async () => {
   await open('/approvals', 'Approvals')
   const [waiting] = await api('/approvals?status=pending')

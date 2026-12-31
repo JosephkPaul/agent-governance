@@ -322,10 +322,37 @@ func (c *Config) validate() error {
 		check(ValidName(s.Name), "mcp server name %q must be lower-case letters, digits, and dashes", s.Name)
 		check(!seen["s:"+s.Name], "mcp server %q is defined twice", s.Name)
 		check((s.URL != "") != (len(s.Command) > 0), "mcp server %q needs either url or command", s.Name)
-		check(s.URL == "" || validURL(s.URL), "mcp server %q needs an http(s) url", s.Name)
+		if s.URL != "" {
+			_, err := ServerURL(s.URL, s.TokenEnv != "")
+			check(err == nil, "mcp server %q: %v", s.Name, err)
+		}
 		seen["s:"+s.Name] = true
 	}
 	return errors.Join(errs...)
+}
+
+// TokenPlace stands for the token in the address of a tool server that expects
+// it there and not in a header.
+const TokenPlace = "{token}"
+
+var keyRE = regexp.MustCompile(`(?i)(?:key|token|secret|password|signature|^auth|^sig|^code)$`)
+
+// ServerURL reads the address of a tool server. Addresses are shown to people
+// and recorded, so one that contains a key is refused.
+func ServerURL(address string, hasToken bool) (*url.URL, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return nil, errors.New("enter an http(s) URL without credentials")
+	}
+	for name, values := range u.Query() {
+		if keyRE.MatchString(name) && slices.ContainsFunc(values, func(v string) bool { return v != "" && v != TokenPlace }) {
+			return nil, fmt.Errorf("the address contains a key, which others could read there: write %s=%s instead, and enter the key as the token", name, TokenPlace)
+		}
+	}
+	if !hasToken && strings.Contains(address, TokenPlace) {
+		return nil, fmt.Errorf("the address has a place for a token (%s), so enter the token too", TokenPlace)
+	}
+	return u, nil
 }
 
 func validURL(s string) bool {

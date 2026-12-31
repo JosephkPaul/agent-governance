@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync"
 	"time"
@@ -61,6 +63,17 @@ func (u *Unavailable) Error() string {
 }
 
 func (u *Unavailable) Unwrap() error { return u.Err }
+
+// Reason says for agents what has happened. They need not know the addresses
+// of the servers that the gateway protects.
+func (u *Unavailable) Reason() string {
+	var network *net.OpError
+	var request *url.Error
+	if errors.As(u.Err, &network) || errors.As(u.Err, &request) {
+		return "the connection to the model server failed"
+	}
+	return u.Error()
+}
 
 var errBusy = errors.New("the model server is busy")
 
