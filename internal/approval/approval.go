@@ -141,7 +141,10 @@ func Decide(ctx context.Context, db *store.DB, actor, id string, approve bool, n
 			return err
 		}
 		now := store.Now()
-		if r.Status != Pending || r.ExpiresAt.Before(now.Time) {
+		if r.Status == Pending && r.ExpiresAt.Before(now.Time) {
+			r.Status = Expired // Sweep has not come across it yet
+		}
+		if r.Status != Pending {
 			return fmt.Errorf("%w: it is %s", ErrState, r.Status)
 		}
 		r.Status, r.DecidedBy, r.DecidedAt, r.Note = Rejected, actor, now, note

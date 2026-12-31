@@ -2,6 +2,7 @@ package approval
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/JosephkPaul/agent-governance/internal/store"
@@ -66,4 +67,18 @@ func TestModelApprovalLasts(t *testing.T) {
 			t.Error("another agent has no approval")
 		}
 	})
+}
+
+func TestExpiredRequest(t *testing.T) {
+	db, ctx := storetest.Open(t), t.Context()
+	r, err := Obtain(ctx, db, Request{Kind: ModelUse, AgentID: "agt_1", Subject: "lab/model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE approvals SET expires_at = 5`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decide(ctx, db, "user:a", r.ID, true, ""); !errors.Is(err, ErrState) || !strings.Contains(err.Error(), Expired) {
+		t.Errorf("got %v, want to hear that it has expired", err)
+	}
 }

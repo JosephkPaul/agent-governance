@@ -257,6 +257,7 @@ CREATE TABLE sessions (
   last_at       BIGINT NOT NULL
 );
 CREATE INDEX sessions_agent ON sessions (agent_id, last_at);
+CREATE INDEX sessions_name ON sessions (agent_id, external_id, last_at);
 CREATE INDEX sessions_recent ON sessions (last_at);
 
 CREATE TABLE spans (

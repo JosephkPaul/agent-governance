@@ -1,6 +1,7 @@
 package session
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,35 @@ func TestFindTellsParallelSessionsApart(t *testing.T) {
 	}
 	if got, err := Find(t.Context(), db, "agt_2", "same opening", ""); got != nil || err != nil {
 		t.Errorf("sessions belong to one agent, got %v, %v", got, err)
+	}
+}
+
+func TestFindByAnyName(t *testing.T) {
+	db := storetest.Open(t)
+	long := strings.Repeat("x", 5000)
+	s, odd := New("agt_1", long), New("agt_1", "ses_named_like_an_id")
+	record(t, db, s, Delta{})
+	record(t, db, odd, Delta{})
+	for name, want := range map[string]string{long: s.ID, s.ID: s.ID, odd.ExternalID: odd.ID, odd.ID: odd.ID} {
+		if got, err := Find(t.Context(), db, "agt_1", name, ""); err != nil || got == nil || got.ID != want {
+			t.Errorf("%.30s: got %v, %v", name, got, err)
+		}
+		if got, err := Find(t.Context(), db, "agt_2", name, ""); got != nil || err != nil {
+			t.Errorf("%.30s: another agent got %v, %v", name, got, err)
+		}
+	}
+}
+
+func TestAnswerIsRecognisedAfterReformatting(t *testing.T) {
+	answer := func(text, arguments string) *llm.Message {
+		return &llm.Message{Role: llm.Assistant, Content: llm.TextContent(text), ToolCalls: []llm.ToolCall{{ID: "c", Function: llm.FunctionCall{Name: "f", Arguments: arguments}}}}
+	}
+	first := AnswerDigest(answer("Let me look.\n", `{"b":1,"a":"x"}`))
+	if first != AnswerDigest(answer("Let me look.", `{"a": "x", "b": 1}`)) {
+		t.Error("the same answer in another format must be recognised")
+	}
+	if first == AnswerDigest(answer("Let me look.", `{"a": "y", "b": 1}`)) {
+		t.Error("another answer must not be mistaken for it")
 	}
 }
 

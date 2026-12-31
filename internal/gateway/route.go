@@ -213,6 +213,7 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 	if err != nil {
 		return nil, err
 	}
+	c.alone = len(options) == 1
 	s, st := c.session, &c.session.State.V
 	viewed, valid := st.View.Apply(req.Messages)
 	if !valid {
@@ -221,35 +222,23 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 	sizes := sizer{c.Estimator, countTools(req.Tools)}
 	current := options[s.DeploymentID]
 	size := sizes.of(s.ModelID)(viewed)
-	query := router.Query{Task: s.Task, Complexity: s.Complexity, Mode: c.want.mode, Incumbent: s.ModelID, Pressure: c.budgetPressure()}
-	if s.DeploymentID == "" {
-		risk := c.agent.Spec.V.RiskTier
-		query.Explore = risk != "high"
-		query.Trial = risk == "low" || risk != "high" && c.agent.Spec.V.Environment != "production"
-	}
 	_, output := c.room(cmp.Or(current, first(options)), req.OutputLimit())
-	query.Tokens = expected(size, output, len(req.Tools) > 0)
-
+	query := c.query(expected(size, output, len(req.Tools) > 0))
 	move := c.reasonToMove(req, options, current, size, &query)
-	if move.reason == "" {
-		window, output := c.room(current, req.OutputLimit())
-		stay := &plan{target: current, view: st.View, since: st.Since}
-		if size+output <= window && size <= window*int64(c.Config.Tokens.CompactAt)/100 {
-			return stay, nil
-		}
-		target := continuity.Target{Window: window, Output: output, Size: sizes.of(current.ModelID)}
-		if view, report, err := continuity.Prepare(req.Messages, target, c.Config.Tokens.KeepRecent, false); err == nil {
-			stay.view, stay.report, stay.reason = view, &report, router.ReasonOverflow
-			return stay, nil
-		}
-		move.reason, move.fallback = router.ReasonOverflow, stay
-		for _, d := range options {
-			if d.ContextWindow > current.ContextWindow {
-				move.to = append(move.to, d)
+	var stay *plan
+	if current != nil {
+		var roomy bool
+		stay, roomy = c.stay(req, current, size, sizes)
+		if move.reason == "" {
+			if roomy {
+				return stay, nil
 			}
-		}
-		if size+output > window {
-			move.fallback = nil
+			move.reason = router.ReasonOverflow
+			for _, d := range options {
+				if d.ContextWindow > current.ContextWindow {
+					move.to = append(move.to, d)
+				}
+			}
 		}
 	}
 
@@ -257,8 +246,8 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 	slices.SortFunc(candidates, func(a, b *control.Deployment) int { return cmp.Compare(a.ID, b.ID) })
 	for len(candidates) > 0 {
 		choice, d := c.choose(candidates, query)
-		if move.fallback != nil && d == move.fallback.target {
-			return move.fallback, nil // staying is still the best choice
+		if stay != nil && d == current {
+			return stay, nil // the current model is still the best choice
 		}
 		p := &plan{target: d, reason: move.reason, choice: choice, since: len(req.Messages)}
 		if move.reason == newSession {
@@ -285,8 +274,8 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 		}
 		candidates = slices.DeleteFunc(candidates, func(o *control.Deployment) bool { return o == d })
 	}
-	if move.fallback != nil {
-		return move.fallback, nil
+	if stay != nil {
+		return stay, nil // no other model can take over
 	}
 	largest := int64(0)
 	for _, d := range options {
@@ -294,6 +283,27 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 	}
 	return nil, access.Refuse(http.StatusBadRequest, codeContext,
 		"The conversation has about %d tokens and cannot be shortened without losing its context. The largest context window among the allowed models is %d tokens.", size, largest)
+}
+
+// stay plans to go on with the current model. A conversation that has become
+// too long for it is shortened. The plan is nil when that is not possible, and
+// roomy is false when a larger context window would be better.
+func (c *call) stay(req *llm.Request, current *control.Deployment, size int64, sizes sizer) (p *plan, roomy bool) {
+	st := &c.session.State.V
+	window, output := c.room(current, req.OutputLimit())
+	p = &plan{target: current, view: st.View, since: st.Since}
+	if size+output <= window && size <= window*int64(c.Config.Tokens.CompactAt)/100 {
+		return p, true
+	}
+	target := continuity.Target{Window: window, Output: output, Size: sizes.of(current.ModelID)}
+	if view, report, err := continuity.Prepare(req.Messages, target, c.Config.Tokens.KeepRecent, false); err == nil {
+		p.view, p.report, p.reason = view, &report, router.ReasonOverflow
+		return p, true
+	}
+	if size+output > window {
+		return nil, false
+	}
+	return p, false
 }
 
 func first(options map[string]*control.Deployment) *control.Deployment {
@@ -309,10 +319,9 @@ const newSession = "new"
 
 // move is a possible change of the model.
 type move struct {
-	reason   string // empty: stay
-	to       []*control.Deployment
-	fresh    bool  // hand over the state of the task without the latest attempts
-	fallback *plan // what to do when no candidate is better
+	reason string // empty: stay
+	to     []*control.Deployment
+	fresh  bool // hand over the state of the task without the latest attempts
 }
 
 // reasonToMove looks for a reason to choose a model for this request. The
@@ -347,7 +356,6 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 	if c.want.models != nil || st.Canary > 0 {
 		return move{} // the client insists on this model, or it has only just taken over
 	}
-	stay := &plan{target: current, view: st.View, since: st.Since}
 	if _, stuck := continuity.Stuck(req.Messages); stuck && st.Stuck == "" {
 		hard := *q
 		hard.Mode, hard.Complexity = router.PreferSkill, router.High // however easy the task looked at first
@@ -357,7 +365,7 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 		}
 	}
 	if time.Since(s.LastAt.Time) > c.Config.Routing.CacheLifetime && len(others) > 1 {
-		return move{to: others, reason: router.ReasonIdle, fallback: stay} // the prompt cache is gone, so a move is free
+		return move{to: others, reason: router.ReasonIdle} // the prompt cache is gone, so a move is free
 	}
 	if q.Pressure >= highPressure {
 		cheaper := slices.DeleteFunc(others, func(d *control.Deployment) bool {
@@ -366,7 +374,7 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 		})
 		if len(cheaper) > 1 {
 			q.Mode = router.PreferCost
-			return move{to: cheaper, reason: router.ReasonBudget, fallback: stay}
+			return move{to: cheaper, reason: router.ReasonBudget}
 		}
 	}
 	return move{}
@@ -386,6 +394,18 @@ func (c *call) better(candidates []*control.Deployment, current *control.Deploym
 		}
 	}
 	return out
+}
+
+// query describes the session to the router. Little known models are tried at
+// the start of a session only, and never for an agent with a high risk.
+func (c *call) query(load router.Load) router.Query {
+	s, spec := c.session, &c.agent.Spec.V
+	q := router.Query{Task: s.Task, Complexity: s.Complexity, Mode: c.want.mode, Incumbent: s.ModelID, Pressure: c.budgetPressure(), Tokens: load}
+	if s.DeploymentID == "" {
+		q.Explore = spec.RiskTier != "high"
+		q.Trial = spec.RiskTier == "low" || q.Explore && spec.Environment != "production"
+	}
+	return q
 }
 
 func (c *call) weigh(list []*control.Deployment) []router.Candidate {

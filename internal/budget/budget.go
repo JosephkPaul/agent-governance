@@ -37,10 +37,9 @@ const (
 	Total = "total"
 )
 
-// Pressure levels, as shares of a limit.
 const (
-	warnAt  = 0.8 // from here on the router looks more at cost
-	holdTTL = 15 * time.Minute
+	warnAt  = 0.8           // share of a limit from which on the router looks more at cost
+	holdFor = 6 * time.Hour // longer than any call takes
 )
 
 // ErrInvalid marks input that a caller can correct.
@@ -227,7 +226,7 @@ type Need struct {
 	InputUSD    float64
 	InputTokens int64
 	OutputPrice float64 // US dollars per token
-	OutputCap   int64
+	OutputCap   int64   // 0 when the call has no output, as for embeddings
 }
 
 // minOutput is the least number of output tokens worth starting a call for.
@@ -267,7 +266,7 @@ func Reserve(ctx context.Context, db *store.DB, budgets []Budget, s Subject, n N
 		h.rows, h.Pressure = h.rows[:0], 0
 		output := n.OutputCap
 		for _, b := range budgets {
-			row := holdRow{ID: h.ID, BudgetID: b.ID, Key: b.key(s), PeriodStart: store.At(b.start(now)), ExpiresAt: store.At(now.Add(holdTTL))}
+			row := holdRow{ID: h.ID, BudgetID: b.ID, Key: b.key(s), PeriodStart: store.At(b.start(now)), ExpiresAt: store.At(now.Add(holdFor))}
 			// The write takes the row lock before the row is read.
 			if _, err := tx.Exec(ctx, `INSERT INTO budget_usage (budget_id, usage_key, period_start, used_usd, used_tokens, held_usd, held_tokens) VALUES (?, ?, ?, 0, 0, 0, 0)
 				ON CONFLICT (usage_key, period_start) DO UPDATE SET held_usd = budget_usage.held_usd`, row.BudgetID, row.Key, row.PeriodStart); err != nil {
@@ -278,12 +277,11 @@ func Reserve(ctx context.Context, db *store.DB, budgets []Budget, s Subject, n N
 				return err
 			}
 			if b.LimitUSD > 0 {
-				room := b.LimitUSD - u.UsedUSD - u.HeldUSD - n.InputUSD
-				if n.OutputPrice > 0 {
-					output = min(output, int64(max(room, 0)/n.OutputPrice))
-				}
-				if room < 0 {
-					output = 0
+				switch room := b.LimitUSD - u.UsedUSD - u.HeldUSD - n.InputUSD; {
+				case room < 0:
+					output = -1 // not even the input fits
+				case n.OutputPrice > 0:
+					output = int64(min(float64(output), room/n.OutputPrice))
 				}
 				h.Pressure = max(h.Pressure, pressure(u.UsedUSD/b.LimitUSD))
 			}
@@ -291,7 +289,7 @@ func Reserve(ctx context.Context, db *store.DB, budgets []Budget, s Subject, n N
 				output = min(output, b.LimitTokens-u.UsedTokens-u.HeldTokens-n.InputTokens)
 				h.Pressure = max(h.Pressure, pressure(float64(u.UsedTokens)/float64(b.LimitTokens)))
 			}
-			if output < min(minOutput, n.OutputCap) || output <= 0 && n.OutputCap > 0 {
+			if output < min(minOutput, n.OutputCap) {
 				return &Exceeded{Budget: b, Used: u, Resets: b.Resets(now)}
 			}
 			h.rows = append(h.rows, row)
@@ -334,15 +332,6 @@ func (h *Hold) Settle(ctx context.Context, tx *store.Tx, usd float64, tokens int
 	return nil
 }
 
-// Extend keeps the hold of a long call alive.
-func (h *Hold) Extend(ctx context.Context, db *store.DB) error {
-	if len(h.rows) == 0 {
-		return nil
-	}
-	_, err := db.Exec(ctx, `UPDATE budget_holds SET expires_at = ? WHERE id = ?`, store.At(time.Now().Add(holdTTL)), h.ID)
-	return err
-}
-
 // Sweep charges holds whose call never settled, for example because the
 // process stopped. The estimate is charged, because the call may well have
 // been billed.
@@ -360,4 +349,11 @@ func Sweep(ctx context.Context, db *store.DB) (int, error) {
 		}
 		return nil
 	})
+}
+
+// Prune removes what was counted for sessions that are no longer kept.
+func Prune(ctx context.Context, db *store.DB) error {
+	_, err := db.Exec(ctx, `DELETE FROM budget_usage WHERE usage_key <> budget_id AND held_usd = 0 AND held_tokens = 0
+		AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = SUBSTR(budget_usage.usage_key, LENGTH(budget_usage.budget_id) + 2))`)
+	return err
 }

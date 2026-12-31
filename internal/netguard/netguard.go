@@ -27,7 +27,9 @@ var (
 	reserved = prefixes("100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
 		"64:ff9b::/96", "64:ff9b:1::/48", "2001:db8::/32", "2002::/16")
 	// metadata addresses hand out cloud credentials to whoever asks.
-	metadata = prefixes("169.254.0.0/16", "fe80::/10", "fd00:ec2::254/128", "100.100.100.200/32")
+	metadata = prefixes("169.254.0.0/16", "fe80::/10", // most clouds
+		"fd00:ec2::/32", "fd20:ce::/32", // AWS and Google over IPv6
+		"168.63.129.16/32", "192.0.0.192/32", "100.100.100.200/32") // Azure, Oracle, and Alibaba
 )
 
 func in(ip netip.Addr, list []netip.Prefix) bool {

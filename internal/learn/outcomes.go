@@ -24,9 +24,9 @@ const (
 	Behaviour = "behaviour" // derived from the course of the session
 )
 
-// trust is the weight of an outcome of each tier. Judges and behaviour agree
-// with the truth only a little better than chance in published tests, so they
-// can break a tie but not outvote real checks.
+// trust is the weight of an outcome of each tier. Published tests found that
+// models are often wrong when they rate the work of models, so a judge can
+// break a tie but not outvote a real check.
 var trust = map[string]float64{Verified: 1, Delayed: 0.8, Human: 0.5, Judge: 0.3, Behaviour: 0.1}
 
 // ErrInvalid marks input that a caller can correct.

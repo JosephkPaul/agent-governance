@@ -286,6 +286,16 @@ const (
 	argonKey    = 32
 )
 
+// hashing limits how many passwords are hashed at the same time, so that many
+// attempts to sign in cannot use up the memory.
+var hashing = make(chan struct{}, 4)
+
+func argon(password string, salt []byte, passes, memory, length uint32) []byte {
+	hashing <- struct{}{}
+	defer func() { <-hashing }()
+	return argon2.IDKey([]byte(password), salt, passes, memory, 1, length)
+}
+
 var dummyHash = hashPassword("a password that no account has")
 
 func hashPassword(password string) string {
@@ -293,7 +303,7 @@ func hashPassword(password string) string {
 	if _, err := rand.Read(salt); err != nil {
 		panic("identity: no entropy: " + err.Error())
 	}
-	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, 1, argonKey)
+	key := argon(password, salt, argonTime, argonMemory, argonKey)
 	enc := base64.RawStdEncoding
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=1$%s$%s", argon2.Version, argonMemory, argonTime, enc.EncodeToString(salt), enc.EncodeToString(key))
 }
@@ -312,6 +322,6 @@ func checkPassword(password, encoded string) bool {
 	if err1 != nil || err2 != nil || len(want) == 0 {
 		return false
 	}
-	got := argon2.IDKey([]byte(password), salt, passes, memory, 1, uint32(len(want))) //nolint:gosec // the length is 32
+	got := argon(password, salt, passes, memory, uint32(len(want))) //nolint:gosec // the length is 32
 	return subtle.ConstantTimeCompare(got, want) == 1
 }

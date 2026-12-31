@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -163,10 +164,7 @@ func (c *call) answer(ctx context.Context, req *llm.Request) error {
 	for range maxAttempts {
 		p, err := c.plan(ctx, req, excluded)
 		if err != nil {
-			if failed != nil {
-				return failed // why the servers did not answer matters more
-			}
-			return err
+			return cmp.Or(failed, err) // why the servers did not answer matters more
 		}
 		out := c.compose(req, p)
 		if err := c.reserve(ctx, out); err != nil {
@@ -182,12 +180,19 @@ func (c *call) answer(ctx context.Context, req *llm.Request) error {
 			return c.repeatAnswer(ctx, kept)
 		}
 		patience := impatient
-		if len(c.rules.Deployments)-len(excluded) < 2 {
+		if c.alone {
 			patience = patient
 		}
 		watchdog.Reset(silence)
-		resp, err := c.Pool.Send(ctx, p.target.Backend, p.target.APIKey, c.api.Path(), nil, body, patience)
-		if err == nil && resp.StatusCode == http.StatusOK {
+		resp, other, err := c.send(ctx, nil, body, patience)
+		if other {
+			excluded[p.target.ID], failed = true, err
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode == http.StatusOK {
 			c.adopt(p)
 			watched := &heartbeat{resp.Body, func() { watchdog.Reset(silence) }}
 			defer watched.Close() //nolint:errcheck // the answer has been read
@@ -197,28 +202,12 @@ func (c *call) answer(ctx context.Context, req *llm.Request) error {
 			return c.relayBody(ctx, watched, req, key)
 		}
 		c.release(ctx)
-		if err != nil {
-			var u *backend.Unavailable
-			if !errors.As(err, &u) || ctx.Err() != nil {
-				return err
-			}
-			c.Log.Warn("a model server did not answer", "backend", p.target.Backend.Name, "model", p.target.ModelID, "error", err)
-			excluded[p.target.ID], failed = true, err
-			continue
-		}
 		note, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		if err != nil {
 			return err
 		}
-		switch {
-		case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, resp.StatusCode == http.StatusNotFound:
-			// The gateway's key or the model's name is wrong. That is not the
-			// agent's fault, and another server may be fine.
-			c.Log.Error("a model server refuses the gateway", "backend", p.target.Backend.Name, "status", resp.StatusCode, "answer", string(note[:min(len(note), 300)]))
-			excluded[p.target.ID], failed = true, &backend.Unavailable{Status: resp.StatusCode}
-			continue
-		case tooLong(note) && !c.tight[p.target.ID]:
+		if tooLong(note) && !c.tight[p.target.ID] {
 			// The conversation is longer than estimated. Shorten it and try again.
 			if c.tight == nil {
 				c.tight = make(map[string]bool)
@@ -229,7 +218,33 @@ func (c *call) answer(ctx context.Context, req *llm.Request) error {
 		c.adopt(p)
 		return c.relayRefusal(ctx, resp, note)
 	}
-	return failed
+	return cmp.Or(failed, error(access.Refuse(http.StatusBadRequest, codeContext, "The conversation is too long for the models that may answer.")))
+}
+
+// send asks the target for an answer. When it fails, other tells whether
+// another server may be asked instead. A server that refuses the gateway's key
+// or does not know the model is no better than one that is down, and neither
+// is the agent's fault.
+func (c *call) send(ctx context.Context, header http.Header, body []byte, patience time.Duration) (resp *http.Response, other bool, err error) {
+	t, note := c.target, []byte(nil)
+	resp, err = c.Pool.Send(ctx, t.Backend, t.APIKey, c.api.Path(), header, body, patience)
+	if err == nil {
+		// When the server holds the conversation, 404 says that it has
+		// forgotten it, which the agent must know.
+		s := resp.StatusCode
+		if refused := s == http.StatusUnauthorized || s == http.StatusForbidden || s == http.StatusNotFound && !c.bound; !refused {
+			return resp, false, nil
+		}
+		note, _ = io.ReadAll(io.LimitReader(resp.Body, 300))
+		_ = resp.Body.Close()
+		err = &backend.Unavailable{Status: s}
+	}
+	c.release(ctx)
+	var u *backend.Unavailable
+	if other = errors.As(err, &u) && ctx.Err() == nil; other {
+		c.Log.Warn("a model server did not answer", "backend", t.Backend.Name, "model", t.ModelID, "error", err, "answer", string(note))
+	}
+	return nil, other, err
 }
 
 // tooLong recognises the error of a server whose context window is exceeded.

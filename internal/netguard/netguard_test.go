@@ -14,7 +14,8 @@ func TestAllowed(t *testing.T) {
 	for address, want := range map[string]string{ // allowed for: everyone, internal servers only, or nobody
 		"93.184.215.14": "all", "2606:4700::1111": "all",
 		"127.0.0.1": "internal", "::1": "internal", "10.1.2.3": "internal", "192.168.1.1": "internal", "::ffff:10.0.0.1": "internal", "fd12::1": "internal",
-		"169.254.169.254": "none", "::ffff:169.254.169.254": "none", "fe80::1": "none", "fd00:ec2::254": "none", "0.0.0.0": "none", "224.0.0.1": "none",
+		"169.254.169.254": "none", "::ffff:169.254.169.254": "none", "fe80::1": "none", "fd00:ec2::254": "none", "fd00:ec2::23": "none", "fd20:ce::254": "none",
+		"168.63.129.16": "none", "0.0.0.0": "none", "224.0.0.1": "none",
 		"100.64.0.1": "internal", "2002:7f00:1::": "internal",
 	} {
 		ip := netip.MustParseAddr(address)

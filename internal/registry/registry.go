@@ -215,7 +215,8 @@ func (r *Registry) Create(ctx context.Context, actor, origin string, spec Spec) 
 
 // Update changes a spec. Changes to what an approved agent may do wait for
 // approval, and the approved permissions stay in force until then; other
-// changes apply at once.
+// changes apply at once. Whoever changes a registration that still waits for
+// approval becomes the one who requests it.
 func (r *Registry) Update(ctx context.Context, actor, id string, spec Spec) (Agent, error) {
 	if err := spec.normalise(); err != nil {
 		return Agent{}, err
@@ -224,16 +225,15 @@ func (r *Registry) Update(ctx context.Context, actor, id string, spec Spec) (Age
 		if a.Containment == Retired {
 			return fmt.Errorf("%w: the agent is retired", ErrState)
 		}
-		old := a.Spec.V
-		kind := "agent.update"
-		if a.Approval == Approved && !samePermissions(old, spec) {
+		old, kind := a.Spec.V, "agent.update"
+		switch {
+		case a.Approval != Approved:
+			a.Spec.V, a.Approval, a.RequestedBy = spec, Pending, actor
+		case samePermissions(old, spec):
+			a.Spec.V, a.Proposed.V = spec, nil
+		default:
 			kind = "agent.propose"
 			a.Proposed.V, a.RequestedBy = &spec, actor
-		} else {
-			a.Spec.V, a.Proposed.V = spec, nil
-			if a.Approval == Rejected {
-				a.Approval = Pending
-			}
 		}
 		return r.changed(ctx, tx, kind, actor, *a, map[string]any{"changes": diff(old, spec)})
 	})

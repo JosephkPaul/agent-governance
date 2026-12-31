@@ -89,7 +89,14 @@ func TestSecondPersonRule(t *testing.T) {
 	if _, err := r.Approve(t.Context(), "user:a", a.ID, ""); !errors.Is(err, ErrSecondPerson) {
 		t.Fatalf("got %v, want ErrSecondPerson", err)
 	}
-	if _, err := r.Approve(t.Context(), "user:b", a.ID, ""); err != nil {
+	// Whoever changes the registration cannot approve the result either.
+	spec := validSpec()
+	spec.Tools = []string{"*"}
+	must[Agent](t)(r.Update(t.Context(), "user:b", a.ID, spec))
+	if _, err := r.Approve(t.Context(), "user:b", a.ID, ""); !errors.Is(err, ErrSecondPerson) {
+		t.Fatalf("got %v, want ErrSecondPerson", err)
+	}
+	if _, err := r.Approve(t.Context(), "user:a", a.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 }

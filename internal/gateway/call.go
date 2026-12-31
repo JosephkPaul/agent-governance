@@ -38,6 +38,8 @@ type call struct {
 	answered bool // the response has begun, so an error can no longer be sent
 
 	want      wanted
+	bound     bool // the model server holds the conversation, so no other one can go on with it
+	alone     bool // no other server could answer
 	session   *session.Session
 	vault     guard.Vault
 	signs     []string // of prompt injections in new tool results
@@ -117,7 +119,6 @@ func (c *call) alias(name string) string {
 
 // opening is what a request says about the task that it belongs to.
 type opening struct {
-	explicit     string // session ID that the client set for the gateway
 	hint         string // other IDs, which may cover several conversations
 	previous     string // ID of the answer that this request continues
 	system, user string
@@ -128,20 +129,16 @@ type opening struct {
 	size         int64
 }
 
-const maxExternalID = 200
-
 // begin finds the session of a request or starts a new one.
 func (c *call) begin(ctx context.Context, r *http.Request, o opening) error {
-	external := cmp.Or(r.Header.Get("X-Agentgov-Session"), o.explicit)
+	external := r.Header.Get("X-Agentgov-Session")
 	named := external != ""
-	switch {
-	case !named:
+	if !named {
 		// System prompts often contain the time, so only the first user
 		// message identifies the conversation.
 		external = "auto:" + session.Digest(o.hint, o.user)
-	case len(external) > maxExternalID:
-		external = session.Digest(external)
 	}
+	c.bound = o.previous != ""
 	var err error
 	switch {
 	case o.previous != "":

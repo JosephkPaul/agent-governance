@@ -33,7 +33,7 @@ Every request carries the agent's key as `Authorization: Bearer agk_…` or `X-A
 
 | Header | Meaning |
 |---|---|
-| `X-AgentGov-Session` | your own name for the session. Without it, the gateway recognises a conversation by its beginning. |
+| `X-AgentGov-Session` | your own name for the session, or the ID that the gateway sent with an answer. Without it, the gateway recognises a conversation by its beginning. |
 | `X-AgentGov-Task` | the kind of task |
 | `traceparent` | continues a trace of your own |
 

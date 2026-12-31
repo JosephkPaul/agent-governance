@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/JosephkPaul/agent-governance/internal/llm"
 	"github.com/JosephkPaul/agent-governance/internal/netguard"
 )
 
@@ -185,6 +186,9 @@ func (p *Pool) post(ctx context.Context, b *Backend, key, path string, header ht
 	req.Header.Set("User-Agent", "agentgov")
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
+		if path == llm.MessagesAPI.Path() {
+			req.Header.Set("X-Api-Key", key) // where servers with this format look for it
+		}
 	}
 	client := p.outside
 	if b.inside() {

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	json "encoding/json/v2"
 	"fmt"
@@ -41,6 +42,7 @@ type models struct {
 	mu       sync.Mutex
 	requests []llm.Request
 	raw      []string
+	headers  []http.Header
 	answer   func(r llm.Request) (status int, body string) // of a complete answer
 }
 
@@ -68,13 +70,16 @@ func say(text string) func(llm.Request) (int, string) {
 	}
 }
 
+// newModels starts a server with the named models. A name can be followed by the
+// size of the context window, as in "lab/small@4000".
 func newModels(t *testing.T, names ...string) *models {
 	m := &models{answer: say("done")}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
 		var data []string
 		for _, n := range names {
-			data = append(data, fmt.Sprintf(`{"id":%q,"max_model_len":32000}`, n))
+			name, window, _ := strings.Cut(n, "@")
+			data = append(data, fmt.Sprintf(`{"id":%q,"max_model_len":%s}`, name, cmp.Or(window, "32000")))
 		}
 		_, _ = fmt.Fprintf(w, `{"data":[%s]}`, strings.Join(data, ","))
 	})
@@ -85,7 +90,7 @@ func newModels(t *testing.T, names ...string) *models {
 			t.Errorf("the gateway sent an invalid request: %v", err)
 		}
 		m.mu.Lock()
-		m.requests, m.raw = append(m.requests, req), append(m.raw, string(body))
+		m.requests, m.raw, m.headers = append(m.requests, req), append(m.raw, string(body)), append(m.headers, r.Header)
 		answer := m.answer
 		m.mu.Unlock()
 		status, out := answer(req)
@@ -127,7 +132,8 @@ func newPlatform(t *testing.T, db *store.DB, change func(*config.Config), server
 	}
 	yes := true
 	for i, s := range servers {
-		_, err := k.Backends.Save(t.Context(), "test", "", backend.Input{Name: fmt.Sprintf("server-%d", i), Kind: backend.OpenAI, BaseURL: s.URL, SelfHosted: &yes, Enabled: true})
+		key := fmt.Sprintf("key-%d", i)
+		_, err := k.Backends.Save(t.Context(), "test", "", backend.Input{Name: fmt.Sprintf("server-%d", i), Kind: backend.OpenAI, BaseURL: s.URL, APIKey: &key, SelfHosted: &yes, Enabled: true})
 		k.Check(err)
 	}
 	_, err := k.Backends.Refresh(t.Context())
@@ -338,6 +344,50 @@ func TestFailoverIsNamedOnTheFirstRequest(t *testing.T) {
 	}
 }
 
+// A server that refuses the gateway's key, or that no longer has the model, is
+// as good as one that is down. The key of a server is for that server only.
+func TestFailoverWhenAServerRefusesTheGateway(t *testing.T) {
+	for _, r := range []struct{ path, body, answer string }{
+		{"/v1/chat/completions", `{"model":"lab/small","messages":[{"role":"user","content":"Hi"}]}`, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"Hello"}}]}`},
+		{"/v1/messages", `{"model":"lab/small","max_tokens":10,"messages":[{"role":"user","content":"Hi"}]}`, `{"id":"msg_1","type":"message","usage":{"input_tokens":5,"output_tokens":1}}`},
+	} {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+			servers := []*models{newModels(t, "lab/small"), newModels(t, "lab/small")}
+			p := newPlatform(t, storetest.Open(t), nil, servers...)
+			var calls atomic.Int32
+			for _, s := range servers {
+				s.respond(func(llm.Request) (int, string) {
+					if calls.Add(1) == 1 {
+						return status, `{"error":{"message":"no"}}`
+					}
+					return 200, r.answer
+				})
+			}
+			resp, body := p.post(r.path, r.body)
+			if resp.StatusCode != 200 || resp.Header.Get("X-Agentgov-Decision") != router.ReasonFailover {
+				t.Errorf("%s after %d: got %d %s", r.path, status, resp.StatusCode, body)
+			}
+			for i, s := range servers {
+				key := fmt.Sprintf("key-%d", i)
+				if len(s.headers) != 1 || s.headers[0].Get("Authorization") != "Bearer "+key || r.path == "/v1/messages" && s.headers[0].Get("X-Api-Key") != key {
+					t.Errorf("%s: server %d got %v", r.path, i, s.headers)
+				}
+			}
+		}
+	}
+}
+
+func TestForgottenConversation(t *testing.T) {
+	m := newModels(t, "lab/small")
+	p := newPlatform(t, storetest.Open(t), nil, m)
+	m.respond(func(llm.Request) (int, string) { return 200, `{"id":"resp_1","status":"completed","output":[]}` })
+	p.post("/v1/responses", `{"model":"auto","input":"Hi"}`)
+	m.respond(func(llm.Request) (int, string) { return 404, `{"error":{"message":"Response resp_1 not found"}}` })
+	if resp, body := p.post("/v1/responses", `{"model":"auto","previous_response_id":"resp_1","input":"More"}`); resp.StatusCode != 404 || !strings.Contains(body, "resp_1") {
+		t.Errorf("the agent must know that the server has forgotten the conversation, got %d %s", resp.StatusCode, body)
+	}
+}
+
 // When the gateway cannot record what agents do, they may not do anything.
 func TestFailingDatabaseStopsAgents(t *testing.T) {
 	m := newModels(t, "lab/small")
@@ -392,6 +442,16 @@ func conversation(n int, output func(step int) string) string {
 			fmt.Sprintf(`{"role":"tool","tool_call_id":"call_%d","content":%q}`, i, output(i)))
 	}
 	return `{"model":"auto","tools":[{"type":"function","function":{"name":"bash","parameters":{"type":"object"}}}],"messages":[` + strings.Join(messages, ",") + `]}`
+}
+
+// varied returns an output in which every line is different, so that nothing
+// can be left out as a repetition.
+func varied(step int) string {
+	var b strings.Builder
+	for line := range 50 {
+		fmt.Fprintf(&b, "%d.%d read value %d from the environment\n", step, line, step*7919+line*104729)
+	}
+	return b.String()
 }
 
 const bashCall = `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"Next","tool_calls":[{"id":"c","type":"function","function":{"name":"bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1000,"completion_tokens":20}}`
@@ -452,15 +512,7 @@ func TestLongSessionKeepsItsContext(t *testing.T) {
 	m := newModels(t, "lab/small")
 	m.respond(func(llm.Request) (int, string) { return 200, bashCall })
 	p := newPlatform(t, storetest.Open(t), func(c *config.Config) { c.Limits.RepeatedCalls = 0 }, m)
-	// Every line is different, so nothing can be left out as a repetition.
-	output := func(step int) string {
-		var b strings.Builder
-		for line := range 50 {
-			fmt.Fprintf(&b, "%d.%d read value %d from the environment\n", step, line, step*7919+line*104729)
-		}
-		return b.String()
-	}
-	resp, _ := p.chat(200, conversation(60, output), "X-AgentGov-Session", "long")
+	resp, _ := p.chat(200, conversation(60, varied), "X-AgentGov-Session", "long")
 	s := p.session(resp)
 	if s.State.V.View.Mode == "" {
 		t.Fatal("the conversation does not fit and must be shortened")
@@ -469,7 +521,7 @@ func TestLongSessionKeepsItsContext(t *testing.T) {
 	if text := first[1].Content.Text(); !strings.Contains(text, "You must not change the public API") {
 		t.Errorf("the request of the user is gone: %.300s", text)
 	}
-	resp, _ = p.chat(200, conversation(61, output), "X-AgentGov-Session", "long")
+	resp, _ = p.chat(200, conversation(61, varied), "X-AgentGov-Session", "long")
 	second := m.last().Messages
 	for i := range len(first) - 1 {
 		if a, b := first[i].Content.Text(), second[i].Content.Text(); a != b {
@@ -478,6 +530,54 @@ func TestLongSessionKeepsItsContext(t *testing.T) {
 	}
 	if s := p.session(resp); s.TokensSaved == 0 || s.SavedUSD <= 0 {
 		t.Errorf("got %d saved tokens", s.TokensSaved)
+	}
+}
+
+// An agent that comes back after a long break may have outgrown the window.
+func TestReturningSessionIsShortened(t *testing.T) {
+	m := newModels(t, "lab/small", "lab/large")
+	m.respond(func(llm.Request) (int, string) { return 200, bashCall })
+	p := newPlatform(t, storetest.Open(t), func(c *config.Config) {
+		c.Limits.RepeatedCalls, c.Routing.CostWeight, c.Routing.CacheLifetime = 0, 1, time.Nanosecond
+	}, m)
+	named := []string{"X-AgentGov-Session", "back"}
+	p.chat(200, conversation(0, nil), named...)
+	resp, _ := p.chat(200, conversation(60, varied), named...)
+	if got, s := resp.Header.Get("X-Agentgov-Model"), p.session(resp); got != "lab/small" || s.State.V.View.Mode == "" {
+		t.Errorf("%s got the conversation in the mode %q, want a shorter one", got, s.State.V.View.Mode)
+	}
+}
+
+// A model that gets stuck goes on when no better one can take the conversation.
+func TestStuckSessionStaysWhenNoModelCanTakeIt(t *testing.T) {
+	m := newModels(t, "lab/small", "lab/large@1000")
+	m.respond(func(llm.Request) (int, string) { return 200, bashCall })
+	p := newPlatform(t, storetest.Open(t), func(c *config.Config) { c.Limits.RepeatedCalls, c.Routing.CostWeight = 0, 1 }, m)
+	named := []string{"X-AgentGov-Session", "stuck"}
+	p.chat(200, conversation(0, nil), named...)
+	resp, _ := p.chat(200, conversation(4, func(step int) string {
+		return varied(step) + "--- FAIL: TestDate (0.00s)\n    date_test.go:41: got 2026-02-30, want an error\nFAIL"
+	}), named...)
+	if got := resp.Header.Get("X-Agentgov-Model"); got != "lab/small" {
+		t.Errorf("got %s", got)
+	}
+}
+
+// Replicas can have a smaller window than they say. The agent must hear of it.
+func TestTooLongForEveryServer(t *testing.T) {
+	var servers []*models
+	for range maxAttempts {
+		m := newModels(t, "lab/small")
+		m.respond(func(llm.Request) (int, string) {
+			return 400, `{"error":{"message":"This model's maximum context length is 16000 tokens."}}`
+		})
+		servers = append(servers, m)
+	}
+	p := newPlatform(t, storetest.Open(t), nil, servers...)
+	long := strings.Repeat("The tide rises twice a day, and nobody can stop it. ", 2100)
+	_, body := p.chat(400, `{"model":"auto","max_tokens":100,"messages":[{"role":"user","content":"`+long+`"}]}`)
+	if !strings.Contains(body, codeContext) {
+		t.Errorf("got %s", body)
 	}
 }
 

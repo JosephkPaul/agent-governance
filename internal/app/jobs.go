@@ -148,6 +148,9 @@ func (a *App) CheckSprawl(ctx context.Context) error {
 func (a *App) prune(ctx context.Context) error {
 	cutoff := func(n int) store.Time { return store.At(time.Now().Add(-days(n))) }
 	_, err := trace.Prune(ctx, a.DB, cutoff(a.Config.Retain.TraceDays))
+	if err == nil {
+		err = budget.Prune(ctx, a.DB)
+	}
 	if n := a.Config.Retain.AuditDays; n > 0 && err == nil {
 		_, err = audit.Prune(ctx, a.DB, cutoff(n))
 	}

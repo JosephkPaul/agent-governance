@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -93,6 +95,66 @@ func TestSessionsCountOnTheirOwn(t *testing.T) {
 	if _, err := Reserve(ctx, db, budgets, Subject{Session: "ses_2"}, need(1, 800)); err != nil {
 		t.Errorf("another session must have its own budget: %v", err)
 	}
+}
+
+// Embeddings have no output that could be cut, but they cost money as well.
+func TestCallsWithoutOutput(t *testing.T) {
+	db := storetest.Open(t)
+	ctx := t.Context()
+	for _, b := range []Budget{{Scope: Agent, ScopeID: "in_dollars", Period: Day, LimitUSD: 1}, {Scope: Agent, ScopeID: "in_tokens", Period: Day, LimitTokens: 1000}} {
+		if _, err := Save(ctx, db, "user:a", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	budgets, _ := List(ctx, db)
+	for _, agent := range []string{"in_dollars", "in_tokens"} {
+		s, call := Subject{Agent: agent}, Need{InputUSD: 0.6, InputTokens: 600}
+		if h, err := Reserve(ctx, db, budgets, s, call); err != nil || h.OutputCap != 0 {
+			t.Errorf("%s: got %+v, %v", agent, h, err)
+		}
+		var exceeded *Exceeded
+		if _, err := Reserve(ctx, db, budgets, s, call); !errors.As(err, &exceeded) {
+			t.Errorf("%s: got %v, want a full budget", agent, err)
+		}
+	}
+}
+
+func TestPrune(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		ctx := t.Context()
+		for _, b := range []Budget{{Scope: Session, LimitUSD: 1}, {Scope: Organisation, Period: Total, LimitUSD: 1}} {
+			if _, err := Save(ctx, db, "user:a", b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		budgets, _ := List(ctx, db)
+		for _, id := range []string{"ses_kept", "ses_gone", "ses_running"} {
+			h, err := Reserve(ctx, db, budgets, Subject{Session: id}, need(0.1, 1000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id != "ses_running" {
+				settle(t, db, h, 0.1, 500)
+			}
+		}
+		if _, err := db.Exec(ctx, `INSERT INTO sessions (id, agent_id, external_id, task, complexity, model_id, deployment_id, state, capsule, steps, errors, switches, tokens_in, tokens_cached,
+			tokens_out, tokens_saved, cost_usd, saved_usd, untrusted, sensitive, outcome, outcome_tier, started_at, last_at)
+			VALUES ('ses_kept', '', '', '', '', '', '', '{}', '', 0, 0, 0, 0, 0, 0, 0, 0, 0, FALSE, FALSE, 0, '', 0, 0)`); err != nil {
+			t.Fatal(err)
+		}
+		if err := Prune(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.Select[Usage](ctx, db, `SELECT `+store.Columns[Usage]()+` FROM budget_usage ORDER BY usage_key`)
+		var left []string
+		for _, r := range rows {
+			_, session, _ := strings.Cut(r.Key, ":")
+			left = append(left, session)
+		}
+		if err != nil || !slices.Equal(left, []string{"", "ses_kept", "ses_running"}) && !slices.Equal(left, []string{"ses_kept", "ses_running", ""}) {
+			t.Errorf("got the usage of %q, %v", left, err)
+		}
+	})
 }
 
 // Calls that start together must not spend more than the limit.

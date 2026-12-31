@@ -57,7 +57,7 @@ func (c *call) passThrough(ctx context.Context, r *http.Request) error {
 			header[name] = v
 		}
 	}
-	return c.forward(ctx, &env, header, size, o.previous != "")
+	return c.forward(ctx, &env, header, size)
 }
 
 // openingOfEnvelope reads what identifies the task of a pass-through request.
@@ -94,7 +94,7 @@ func openingOfEnvelope(env *llm.Envelope) opening {
 	return o
 }
 
-func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Header, size int64, bound bool) error {
+func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Header, size int64) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	watchdog := time.AfterFunc(silence, func() { cancel(&backend.Unavailable{Err: errSilent}) })
@@ -103,7 +103,7 @@ func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Heade
 	asked := env.OutputLimit()
 	var failed error
 	for range maxAttempts {
-		p, err := c.pick(ctx, excluded, size, asked, bound)
+		p, err := c.pick(ctx, excluded, size, asked)
 		if err != nil {
 			return cmp.Or(failed, err)
 		}
@@ -133,20 +133,13 @@ func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Heade
 		if err != nil {
 			return err
 		}
-		if c.api == llm.MessagesAPI && p.target.APIKey != "" {
-			header.Set("X-Api-Key", p.target.APIKey)
-		}
 		watchdog.Reset(silence)
-		resp, err := c.Pool.Send(ctx, p.target.Backend, p.target.APIKey, c.api.Path(), header, body, patient) //nolint:bodyclose // closed through the heartbeat
-		var u *backend.Unavailable
-		switch {
-		case errors.As(err, &u) && ctx.Err() == nil:
-			c.release(ctx)
-			c.Log.Warn("a model server did not answer", "backend", p.target.Backend.Name, "model", p.target.ModelID, "error", err)
+		resp, other, err := c.send(ctx, header, body, patient) //nolint:bodyclose // closed through the heartbeat
+		if other {
 			excluded[p.target.ID], failed = true, err
 			continue
-		case err != nil:
-			c.release(ctx)
+		}
+		if err != nil {
 			return err
 		}
 		watched := &heartbeat{resp.Body, func() { watchdog.Reset(silence) }}
@@ -161,7 +154,7 @@ func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Heade
 }
 
 // pick chooses a deployment for a pass-through request.
-func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked int64, bound bool) (*plan, error) {
+func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked int64) (*plan, error) {
 	n := need{kind: catalog.Chat}
 	if c.api == llm.EmbeddingsAPI {
 		n.kind = catalog.Embedding
@@ -174,7 +167,7 @@ func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked i
 	if d := options[s.DeploymentID]; d != nil {
 		return &plan{target: d}, nil
 	}
-	if bound && s.DeploymentID != "" {
+	if c.bound && s.DeploymentID != "" {
 		return nil, access.Refuse(http.StatusServiceUnavailable, codeUnavailable, "The model server that holds this conversation is not available.")
 	}
 	var all, same []*control.Deployment
@@ -195,11 +188,7 @@ func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked i
 		return nil, access.Refuse(http.StatusBadRequest, codeContext, "The request has about %d tokens, which is more than any allowed model can take.", size)
 	}
 	slices.SortFunc(all, func(a, b *control.Deployment) int { return cmp.Compare(a.ID, b.ID) })
-	risk := c.agent.Spec.V.RiskTier
-	choice, d := c.choose(all, router.Query{
-		Task: s.Task, Complexity: s.Complexity, Mode: c.want.mode, Incumbent: s.ModelID, Pressure: c.budgetPressure(), Tokens: expected(size, defaultOutput, true),
-		Explore: s.DeploymentID == "" && risk != "high", Trial: s.DeploymentID == "" && risk == "low",
-	})
+	choice, d := c.choose(all, c.query(expected(size, defaultOutput, true)))
 	p := &plan{target: d, choice: choice, reason: choice.Reason}
 	switch {
 	case len(excluded) > 0:

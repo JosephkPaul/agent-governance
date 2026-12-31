@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
+	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/JosephkPaul/agent-governance/internal/continuity"
@@ -98,30 +100,46 @@ func CallDigest(tool, arguments string) string {
 	return Digest(tool, string(v))
 }
 
-// AnswerDigest identifies an answer of a model.
+// AnswerDigest identifies an answer of a model. Clients that send it back may
+// have trimmed the text and formatted the arguments of tool calls anew.
 func AnswerDigest(m *llm.Message) string {
-	parts := []string{m.Content.Text()}
+	parts := []string{strings.TrimSpace(m.Content.Text())}
 	for _, c := range m.ToolCalls {
-		parts = append(parts, c.Function.Name, c.Function.Arguments)
+		parts = append(parts, CallDigest(c.Function.Name, c.Function.Arguments))
 	}
 	return Digest(parts...)
+}
+
+// bounded returns a client's name for a session, or a digest of a long one.
+func bounded(name string) string {
+	if len(name) > 200 {
+		return Digest(name)
+	}
+	return name
 }
 
 // New returns a session that is not stored yet.
 func New(agentID, externalID string) *Session {
 	now := store.Now()
-	return &Session{ID: ids.New("ses"), AgentID: agentID, ExternalID: externalID, StartedAt: now, LastAt: now}
+	return &Session{ID: ids.New("ses"), AgentID: agentID, ExternalID: bounded(externalID), StartedAt: now, LastAt: now}
 }
 
 // openFor is how long a session may pause and still be continued.
 const openFor = 14 * 24 * time.Hour
 
-// Find returns the session that a request continues, or nil. When a client
-// sends no session ID, sessions with the same beginning share the external ID;
-// the last answer in the request then tells them apart.
-func Find(ctx context.Context, q store.Queryer, agentID, externalID, lastAnswer string) (*Session, error) {
+// Find returns the session that a request continues, or nil. A client may name
+// it with a name of its own or with the ID that it got from the gateway. When it
+// does neither, sessions with the same beginning share the external ID; the
+// last answer in the request then tells them apart.
+func Find(ctx context.Context, q store.Queryer, agentID, name, lastAnswer string) (*Session, error) {
+	if strings.HasPrefix(name, "ses_") {
+		s, err := store.Get[Session](ctx, q, `SELECT `+store.Columns[Session]()+` FROM sessions WHERE id = ? AND agent_id = ?`, name, agentID)
+		if !errors.Is(err, store.ErrNotFound) {
+			return &s, err
+		}
+	}
 	rows, err := store.Select[Session](ctx, q, `SELECT `+store.Columns[Session]()+` FROM sessions
-		WHERE agent_id = ? AND external_id = ? AND last_at > ? ORDER BY last_at DESC LIMIT 20`, agentID, externalID, store.At(time.Now().Add(-openFor)))
+		WHERE agent_id = ? AND external_id = ? AND last_at > ? ORDER BY last_at DESC LIMIT 20`, agentID, bounded(name), store.At(time.Now().Add(-openFor)))
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
@@ -229,14 +247,13 @@ func Observe(ctx context.Context, tx *store.Tx, s *Session, untrusted, sensitive
 
 // Count adds to the daily counters.
 func Count(ctx context.Context, tx *store.Tx, agentID, modelID, task string, d Delta) error {
-	calls := d.Steps
 	_, err := tx.Exec(ctx, `INSERT INTO usage_daily (day, agent_id, model_id, task, calls, errors, denied, tool_calls, tokens_in, tokens_cached, tokens_out, tokens_saved, cost_usd, saved_usd)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (day, agent_id, model_id, task) DO UPDATE SET calls = usage_daily.calls + excluded.calls, errors = usage_daily.errors + excluded.errors,
 		denied = usage_daily.denied + excluded.denied, tool_calls = usage_daily.tool_calls + excluded.tool_calls, tokens_in = usage_daily.tokens_in + excluded.tokens_in,
 		tokens_cached = usage_daily.tokens_cached + excluded.tokens_cached, tokens_out = usage_daily.tokens_out + excluded.tokens_out,
 		tokens_saved = usage_daily.tokens_saved + excluded.tokens_saved, cost_usd = usage_daily.cost_usd + excluded.cost_usd, saved_usd = usage_daily.saved_usd + excluded.saved_usd`,
-		time.Now().UTC().Format(time.DateOnly), agentID, modelID, task, calls, d.Errors, d.Denied, d.ToolCalls, d.Tokens.In, d.Tokens.Cached, d.Tokens.Out, d.TokensSaved, d.CostUSD, d.SavedUSD)
+		time.Now().UTC().Format(time.DateOnly), agentID, modelID, task, d.Steps, d.Errors, d.Denied, d.ToolCalls, d.Tokens.In, d.Tokens.Cached, d.Tokens.Out, d.TokensSaved, d.CostUSD, d.SavedUSD)
 	return err
 }
 
