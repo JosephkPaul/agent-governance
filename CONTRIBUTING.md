@@ -56,6 +56,10 @@ The copy in `internal/catalog/seed.json` comes from [models.dev](https://github.
 
 By contributing, you agree that your work is published under the [Apache License 2.0](LICENSE).
 
+## Releases
+
+Give the changes under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) a version and a date. Then open [Release](https://github.com/JosephkPaul/agent-governance/actions/workflows/release.yml) on GitHub and press "Run workflow". It runs all checks, builds the programs and the container image, and publishes them with the notes from the change log. The tag comes last, so when something fails, repair it and press the button again.
+
 ## Security problems
 
 Please do not open a public issue. [SECURITY.md](SECURITY.md) says how to report them.
