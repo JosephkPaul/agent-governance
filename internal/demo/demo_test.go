@@ -55,17 +55,23 @@ func TestDemo(t *testing.T) {
 	}
 
 	w.await(ctx)
+	pending := func() ([]approval.Request, error) { return approval.List(ctx, a.DB, approval.Pending, 10) }
 	// Every job runs to its end, except the one that waits for a person.
 	var all sync.WaitGroup
 	for i := range jobs {
 		all.Go(func() {
-			j, patience := &jobs[i], 30*time.Second
+			j := &jobs[i]
+			limit, stop := context.WithTimeout(ctx, 30*time.Second)
+			defer stop()
 			waits := j.agent == "Invoice reader"
 			if waits {
-				patience = 4 * time.Second
+				go func() {
+					for list, err := pending(); err == nil && len(list) == 0 && limit.Err() == nil; list, err = pending() {
+						time.Sleep(100 * time.Millisecond)
+					}
+					stop()
+				}()
 			}
-			limit, stop := context.WithTimeout(ctx, patience)
-			defer stop()
 			if err := w.work(limit, j, hard); err != nil && !waits {
 				t.Errorf("%s: %v", j.agent, err)
 				return
@@ -81,7 +87,7 @@ func TestDemo(t *testing.T) {
 		})
 	}
 	all.Wait()
-	waiting, err := approval.List(ctx, a.DB, approval.Pending, 10)
+	waiting, err := pending()
 	if err != nil || len(waiting) != 1 || waiting[0].Subject != "ledger__post_entry" {
 		t.Errorf("got approvals %+v, %v", waiting, err)
 	}

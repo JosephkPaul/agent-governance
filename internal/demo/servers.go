@@ -98,7 +98,7 @@ func (w *world) complete(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if rand.IntN(60) == 0 { // servers fail sometimes, and another model takes over
+	if len(in.Messages) > 2 && rand.IntN(60) == 0 { // servers fail sometimes, and another model takes over
 		http.Error(rw, `{"error":{"message":"the server is overloaded"}}`, http.StatusServiceUnavailable)
 		return
 	}

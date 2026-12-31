@@ -87,7 +87,7 @@ A move costs the prompt cache and always carries some risk, so a session stays w
 | Reason | What happens |
 |---|---|
 | `failover` | The server does not answer. Another server or model takes the same request, and the agent does not notice. |
-| `escalation` | The model is stuck: it ran into the same failure three times within its last six steps. The router now treats the task as hard, however easy it looked at first, and a clearly stronger model takes over, once per session. |
+| `escalation` | The model is stuck: it ran into the same failure three times within its last six steps. The router now treats the task as hard, however easy it looked at first, and a clearly stronger model takes over. If that one gets stuck as well, an even stronger one follows. |
 | `return` | The server of that stronger model failed, and another model stood in. The stronger one gets the work back as soon as it answers again. |
 | `context_overflow` | The conversation no longer fits. It is shortened, or moves to a model with a larger window. |
 | `idle_session` | The prompt cache has expired, so a better model costs nothing extra. |

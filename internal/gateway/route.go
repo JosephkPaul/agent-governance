@@ -357,16 +357,24 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 		return move{to: others, reason: router.ReasonRollback}
 	case c.want.models != nil:
 		return move{} // the client insists on this model
-	case st.Stuck != "":
-		// The model that took over keeps the work. When its server failed and
-		// another one had to stand in, it comes back.
+	case failed:
+		return move{}
+	case st.Stuck != "" && s.ModelID != st.Rescuer:
+		// Another model had to stand in for the one that took over.
 		others = slices.DeleteFunc(others, func(d *control.Deployment) bool { return d.ModelID != st.Rescuer })
-		if failed || s.ModelID == st.Rescuer || len(others) == 0 {
+		if len(others) == 0 {
 			return move{}
 		}
 		return move{to: others, reason: router.ReasonReturn}
-	}
-	if failed || st.Canary > 0 {
+	case st.Stuck != "":
+		// The model that took over keeps the work, unless it gets stuck too.
+		if _, stuck := continuity.Stuck(req.Messages[min(st.Since, len(req.Messages)):]); stuck {
+			if better := c.better(others, current, *q); len(better) > 0 {
+				return move{to: better, reason: router.ReasonEscalation, fresh: true}
+			}
+		}
+		return move{}
+	case st.Canary > 0:
 		return move{} // the current model has only just taken over
 	}
 	if _, stuck := continuity.Stuck(req.Messages); stuck {
@@ -490,7 +498,9 @@ func (c *call) adopt(p *plan) {
 		st.Canary, st.Previous = canaryAnswers, s.DeploymentID
 		switch p.reason {
 		case router.ReasonEscalation:
-			st.Stuck, c.abandoned = s.ModelID, s.ModelID
+			if st.Stuck == "" { // a later one only had the hard work of the first
+				st.Stuck, c.abandoned = s.ModelID, s.ModelID
+			}
 		case router.ReasonRollback:
 			st.Canary, st.Previous = 0, ""
 		}

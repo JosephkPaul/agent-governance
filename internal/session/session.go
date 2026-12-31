@@ -68,8 +68,8 @@ type State struct {
 	Canary   int     `json:"canary,omitzero"`
 	Previous string  `json:"previous,omitzero"`
 	Rejected string  `json:"rejected,omitzero"` // deployment that failed the check
-	Stuck    string  `json:"stuck,omitzero"`    // model that made no progress
-	Rescuer  string  `json:"rescuer,omitzero"`  // model that took over from it
+	Stuck    string  `json:"stuck,omitzero"`    // first model that made no progress
+	Rescuer  string  `json:"rescuer,omitzero"`  // model that has the work since then
 	Signal   string  `json:"signal,omitzero"`   // how the work looks: passed, failed, or nothing
 	Decision string  `json:"decision,omitzero"`
 	Chosen   float64 `json:"chosen,omitzero"` // probability with which the first model was chosen

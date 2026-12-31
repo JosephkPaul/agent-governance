@@ -578,6 +578,39 @@ func TestStrongerModelGetsTheWorkBack(t *testing.T) {
 	}
 }
 
+// A model that took over can get stuck too, for example because the best one was
+// not available at that moment.
+func TestSecondModelCanGetStuck(t *testing.T) {
+	m := newModels(t, "lab/small", "lab/middle", "lab/large")
+	m.respond(func(llm.Request) (int, string) { return 200, bashCall })
+	p := newPlatform(t, storetest.Open(t), func(c *config.Config) { c.Limits.RepeatedCalls, c.Routing.CostWeight = 0, 1 }, m)
+	p.Check(p.Catalog.Decide(t.Context(), "test", "lab/large", catalog.Blocked, "not yet"))
+	p.Refresh()
+	for _, want := range []struct {
+		steps         int
+		model, reason string
+	}{
+		{0, "lab/small", router.ReasonBest}, {4, "lab/middle", router.ReasonEscalation},
+		{5, "lab/middle", ""}, {6, "lab/middle", ""}, {7, "lab/large", router.ReasonEscalation},
+		{8, "lab/large", ""}, {11, "lab/large", ""},
+	} {
+		resp, _ := p.chat(200, conversation(want.steps, func(int) string {
+			return "--- FAIL: TestDate (0.00s)\n    date_test.go:41: got 2026-02-30, want an error\nFAIL"
+		}), "X-AgentGov-Session", "bug-44")
+		if model, reason := resp.Header.Get("X-Agentgov-Model"), resp.Header.Get("X-Agentgov-Decision"); model != want.model || reason != want.reason {
+			t.Errorf("after %d steps: got %s because of %q, want %s because of %q", want.steps, model, reason, want.model, want.reason)
+		}
+		if want.steps == 4 {
+			p.Check(p.Catalog.Decide(t.Context(), "test", "lab/large", catalog.Approved, ""))
+			p.Refresh()
+		}
+	}
+	outcomes, err := store.Select[learn.Outcome](t.Context(), p.DB, `SELECT `+store.Columns[learn.Outcome]()+` FROM outcomes`)
+	if err != nil || len(outcomes) != 1 || outcomes[0].ModelID != "lab/small" {
+		t.Errorf("only the first model counts as stuck, got %+v, %v", outcomes, err)
+	}
+}
+
 func TestLongSessionKeepsItsContext(t *testing.T) {
 	m := newModels(t, "lab/small")
 	m.respond(func(llm.Request) (int, string) { return 200, bashCall })
