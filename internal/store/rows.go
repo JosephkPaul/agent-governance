@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -194,7 +195,7 @@ type JSON[T any] struct{ V T }
 
 // Value implements driver.Valuer.
 func (j JSON[T]) Value() (driver.Value, error) {
-	b, err := json.Marshal(j.V, json.Deterministic(true))
+	b, err := json.Marshal(j.V, json.Deterministic(true), jsontext.AllowInvalidUTF8(true))
 	return string(b), err
 }
 

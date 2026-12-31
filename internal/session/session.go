@@ -293,7 +293,7 @@ func Decisions(ctx context.Context, q store.Queryer, sessionID string, limit int
 type Filter struct {
 	AgentID string
 	Task    string
-	ModelID string
+	Model   string // a part of its ID is enough
 	Before  store.Time
 	Limit   int
 }
@@ -309,7 +309,10 @@ func List(ctx context.Context, q store.Queryer, f Filter) ([]Session, error) {
 	}
 	where("agent_id", f.AgentID)
 	where("task", f.Task)
-	where("model_id", f.ModelID)
+	if f.Model != "" {
+		query += ` AND LOWER(model_id) LIKE ? ESCAPE '\'`
+		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(f.Model))+"%")
+	}
 	if !f.Before.IsZero() {
 		query += " AND last_at < ?"
 		args = append(args, f.Before)

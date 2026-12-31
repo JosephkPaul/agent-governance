@@ -223,7 +223,7 @@ The `scope` of a budget is `organisation`, `team`, `agent`, or `session`, and `s
 | `GET /overview?days=` | the numbers of the first page | viewer |
 | `GET /usage?days=&agent=` | calls, tokens, cost, and savings per day, agent, team, model, and task | viewer |
 | `GET /routing?days=` | comparison of the models per task with advice, and the latest decisions | viewer |
-| `GET /sessions?agent=&task=&model=&before=&limit=` | sessions, newest first. `before` takes the `last_at` of the last row. | viewer |
+| `GET /sessions?agent=&task=&model=&before=&limit=` | sessions, newest first. A part of the ID of a model is enough. `before` takes the `last_at` of the last row. | viewer |
 | `GET /sessions/{id}` | all calls, decisions, and results of a session | viewer |
 | `POST /sessions/{id}/outcome` | `{"value", "note"}` rate a session, from 0 to 1 | operator |
 | `GET /metrics` | counters for Prometheus, without `/api/v1` | viewer |

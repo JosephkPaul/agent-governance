@@ -13,6 +13,7 @@ import (
 
 	"github.com/JosephkPaul/agent-governance/internal/catalog"
 	"github.com/JosephkPaul/agent-governance/internal/config"
+	"github.com/JosephkPaul/agent-governance/internal/llm"
 	"github.com/JosephkPaul/agent-governance/internal/secrets"
 	"github.com/JosephkPaul/agent-governance/internal/store"
 	"github.com/JosephkPaul/agent-governance/internal/store/storetest"
@@ -233,6 +234,7 @@ func TestSaveValidates(t *testing.T) {
 		{Name: "x", Kind: "other", BaseURL: "http://x"},
 		{Name: "x", Kind: Ollama, BaseURL: "ftp://x"},
 		{Name: "x", Kind: Ollama, BaseURL: "http://user:pass@x"},
+		{Name: "x", Kind: OpenAI, BaseURL: "http://x", APIs: []llm.API{"speech"}},
 	} {
 		if _, err := m.Save(t.Context(), "user:a", "", in); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%+v: got %v, want ErrInvalid", in, err)

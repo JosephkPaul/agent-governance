@@ -101,7 +101,10 @@ func TestCommandsWithoutPlatform(t *testing.T) {
 
 	contains(t, p.run("init"), "Wrote agentgov.yaml")
 	contains(t, p.refuse("init"), "agentgov.yaml")
-	contains(t, p.run("audit", "verify"), "The audit log is intact.") // of an empty database
+	contains(t, p.refuse("audit", "verify"), "there is no platform here")
+	if _, err := os.Stat(filepath.Join(p.dir, "data")); err == nil {
+		t.Error("a command that only reads has created a database")
+	}
 
 	p.write("agentgov.yaml", fmt.Sprintf("admin: {listen: %q}\n", freeAddress(t)))
 	contains(t, p.refuse("health"), "/readyz")
@@ -234,7 +237,7 @@ func TestCommandsWithPlatform(t *testing.T) {
 	contains(t, p.run("policy", "apply", "-note", "holidays", "strict.cedar"), "Version 2 is in force.")
 
 	// A new password ends the old one, also while the platform runs.
-	reset := passwordRE.FindStringSubmatch(p.run("user", "reset", "-email", "ana@example.org"))
+	reset := passwordRE.FindStringSubmatch(p.run("user", "reset", "-email", "Ana@Example.org"))
 	if reset == nil || login(added[1]) != http.StatusUnauthorized || login(reset[1]) != http.StatusOK {
 		t.Error("the new password did not replace the old one")
 	}

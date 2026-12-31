@@ -112,6 +112,21 @@ func TestToolCallsFindTheirSession(t *testing.T) {
 	}
 }
 
+func TestListByModel(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		for _, id := range []string{"alibaba/qwen3.6-27b", "Acme/Own_Model"} {
+			s := New("agt_1", id)
+			s.ModelID = id
+			record(t, db, s, Delta{})
+		}
+		for part, want := range map[string]int{"": 2, "qwen3.6": 1, "QWEN": 1, "own_model": 1, "w_n": 0, "%": 0, `\`: 0} {
+			if got, err := List(t.Context(), db, Filter{Model: part}); err != nil || len(got) != want {
+				t.Errorf("%q finds %d sessions, want %d (%v)", part, len(got), want, err)
+			}
+		}
+	})
+}
+
 func TestIngest(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, db *store.DB) {
 		resolve := Resolver{

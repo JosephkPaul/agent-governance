@@ -205,6 +205,16 @@ func TestAnalysisFindsCheaperModelsAndWaits(t *testing.T) {
 	}
 }
 
+// Failures are cheap. A model that solved nothing is not a saving.
+func TestAModelWithoutSuccessSavesNothing(t *testing.T) {
+	for _, a := range advise([]Cell{
+		{Task: "writing", ModelID: "x/weak", Sessions: 900, Success: 0.02, Adjusted: 0.02, CostPerSolved: 5, Enough: true},
+		{Task: "writing", ModelID: "x/hopeless", Sessions: 800, Enough: true},
+	}) {
+		t.Errorf("got the advice %+v", a)
+	}
+}
+
 func TestASessionCountsOnce(t *testing.T) {
 	db := storetest.Open(t)
 	s := start(t, db, "a/m", "")

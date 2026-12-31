@@ -13,8 +13,9 @@ const email = process.env.AGENTGOV_EMAIL ?? 'admin@demo.example'
 const password = process.env.AGENTGOV_PASSWORD
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--no-sandbox'] })
-const page = await (await browser.newContext({ viewport: { width: 1360, height: 900 } })).newPage()
-page.setDefaultTimeout(8000)
+const context = await browser.newContext({ viewport: { width: 1360, height: 900 } })
+context.setDefaultTimeout(8000)
+const page = await context.newPage()
 const errors = []
 page.on('pageerror', (error) => errors.push(error.message))
 
@@ -211,9 +212,44 @@ await step('the audit log holds all of this and verifies', async () => {
   await seen('The log is complete and unchanged')
 })
 
+await step('a page that opens in a background tab loads its data', async () => {
+  const tab = await context.newPage()
+  await tab.addInitScript(() => Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' }))
+  await tab.goto(`${base}/policy`)
+  await tab.getByText('Version 2, in force').waitFor()
+  await tab.close()
+})
+
+await step('a fault in one page leaves the emergency stop usable', async () => {
+  const tab = await context.newPage()
+  await tab.route('**/api/v1/budgets', (route) => route.fulfill({ json: [{ id: 'b', usage: null }] }))
+  await tab.goto(`${base}/budgets`)
+  await tab.getByRole('heading', { name: 'This page cannot be shown' }).waitFor()
+  await button('Stop all agents', tab).waitFor()
+  await tab.getByRole('navigation').getByText('Agents').click()
+  await tab.getByRole('heading', { name: 'Agents', level: 1 }).waitFor()
+  await tab.close()
+})
+
 await step('signing out', async () => {
   await button('Sign out').click()
   await button('Sign in').waitFor()
+})
+
+await step('who creates the first account can sign out and in again', async () => {
+  const tab = await browser.newPage()
+  await tab.route('**/api/v1/status', (route) => route.fulfill({ json: { needs_setup: true, demo: false } }))
+  await tab.route('**/api/v1/setup', (route) => route.fulfill({ json: { id: 'u', name: 'Ana', email: 'ana@example.org', role: 'admin' } }))
+  await tab.route('**/api/v1/overview?*', () => {}) // never answers
+  await tab.route('**/api/v1/logout', (route) => route.fulfill({ status: 204 }))
+  await tab.goto(`${base}/setup#code`)
+  await tab.getByLabel('Your name').fill('Ana')
+  await tab.getByLabel('Email').fill('ana@example.org')
+  await tab.getByLabel('Password').fill('a-long-first-password')
+  await button('Create account', tab).click()
+  await button('Sign out', tab).click()
+  await button('Sign in', tab).waitFor()
+  await tab.close()
 })
 
 await browser.close()

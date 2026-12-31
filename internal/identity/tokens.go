@@ -36,7 +36,7 @@ func NewTokens(key ed25519.PrivateKey, gatewayURL string) *Tokens {
 	return &Tokens{key: key, issuer: gatewayURL, parser: jwt.NewParser(
 		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
 		jwt.WithIssuer(gatewayURL), jwt.WithAudience(gatewayURL),
-		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(5*time.Second),
+		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(30*time.Second),
 	)}
 }
 

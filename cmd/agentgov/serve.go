@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/JosephkPaul/agent-governance/internal/app"
@@ -95,10 +96,15 @@ func runHealth(ctx context.Context, args []string) error {
 }
 
 // open connects to the database of a platform without starting it.
-func open(ctx context.Context, file string) (*store.DB, *secrets.Keyring, error) {
+func open(ctx context.Context, file string, create bool) (*store.DB, *secrets.Keyring, error) {
 	cfg, err := load(file)
 	if err != nil {
 		return nil, nil, err
+	}
+	if path, ok := strings.CutPrefix(cfg.Database, "sqlite:"); ok && !create {
+		if _, err := os.Stat(path); err != nil {
+			return nil, nil, fmt.Errorf("there is no platform here: %w", err)
+		}
 	}
 	keys, created, err := secrets.Load(os.Getenv(app.MasterKey), cfg.KeyFile)
 	if err != nil {
@@ -130,7 +136,7 @@ func runUser(ctx context.Context, args []string) error {
 	if err := parse(fs, args[1:], usage, 0); err != nil {
 		return err
 	}
-	db, keys, err := open(ctx, *file)
+	db, keys, err := open(ctx, *file, args[0] == "add")
 	if err != nil {
 		return err
 	}
@@ -145,7 +151,7 @@ func runUser(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		i := slices.IndexFunc(all, func(u identity.User) bool { return u.Email == *email })
+		i := slices.IndexFunc(all, func(u identity.User) bool { return strings.EqualFold(u.Email, *email) })
 		if i < 0 {
 			return fmt.Errorf("there is no account for %s", *email)
 		}
@@ -169,7 +175,7 @@ func runAudit(ctx context.Context, args []string) error {
 	if err := parse(fs, args[1:], usage, 0); err != nil {
 		return err
 	}
-	db, keys, err := open(ctx, *file)
+	db, keys, err := open(ctx, *file, false)
 	if err != nil {
 		return err
 	}

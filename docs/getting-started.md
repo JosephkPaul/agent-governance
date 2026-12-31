@@ -12,6 +12,15 @@ docker run --rm -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 ghcr.io/josephkpau
 
 It prints an address and a password. Without Docker, run `agentgov demo` with the program from the next step.
 
+Six things to look at:
+
+1. *Findings* lists what goes wrong when agents spread: two that nobody registered, one whose owner has left, two that do the same work.
+2. *Approvals*: the invoice reader waits for you before it posts an entry. Approve it and see how the agent goes on.
+3. *Tools*: a tool of the server *translator* has changed since its review and now asks for passwords. *Review* shows the difference.
+4. *Sessions* with the task *Code debug*: a model gets stuck, and a stronger one takes over with everything it needs to know.
+5. *Routing* shows which model solves which kind of task, and what a solved task costs.
+6. *Stop all agents*, on the left, ends every running answer within a second.
+
 ## 2. Install
 
 **With Docker.** Download [compose.yaml](../compose.yaml) and start it. It uses the Ollama on your machine.

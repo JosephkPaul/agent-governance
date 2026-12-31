@@ -53,7 +53,7 @@ func (r *Registry) IssueKey(ctx context.Context, actor, agentID, label string) (
 		ID: ids.New(keyPrefix), AgentID: agentID, Label: strings.TrimSpace(label), Hash: r.keys.HashSecret(secret),
 		CreatedBy: actor, CreatedAt: now, ExpiresAt: store.At(now.Add(r.rules.KeyLifetime)),
 	}
-	err := r.db.Tx(ctx, func(tx *store.Tx) error {
+	err := r.db.Change(ctx, func(tx *store.Tx) error {
 		a, err := get(ctx, tx, agentID)
 		if err != nil {
 			return err
@@ -79,7 +79,7 @@ func (r *Registry) IssueKey(ctx context.Context, actor, agentID, label string) (
 
 // RevokeKey ends a key. Access tokens that were issued for it stop working too.
 func (r *Registry) RevokeKey(ctx context.Context, actor, agentID, keyID string) error {
-	return r.db.Tx(ctx, func(tx *store.Tx) error {
+	return r.db.Change(ctx, func(tx *store.Tx) error {
 		a, err := get(ctx, tx, agentID)
 		if err != nil {
 			return err

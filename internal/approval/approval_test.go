@@ -3,6 +3,8 @@ package approval
 import (
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/JosephkPaul/agent-governance/internal/store"
@@ -65,6 +67,40 @@ func TestModelApprovalLasts(t *testing.T) {
 		}
 		if granted, _ := Granted(ctx, db, "agt_2"); len(granted) > 0 {
 			t.Error("another agent has no approval")
+		}
+	})
+}
+
+func TestParallelCallsShareOneRequest(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		ctx, call := t.Context(), Request{Kind: ToolCall, AgentID: "agt_1", Subject: "shop__cancel", Digest: "d"}
+		ask := func() (allowed int64) {
+			var n atomic.Int64
+			var wg sync.WaitGroup
+			for range 10 {
+				wg.Go(func() {
+					r, err := Obtain(ctx, db, call)
+					if err != nil {
+						t.Error(err)
+					}
+					if r.Status == Approved {
+						n.Add(1)
+					}
+				})
+			}
+			wg.Wait()
+			return n.Load()
+		}
+		ask()
+		open, err := List(ctx, db, Pending, 10)
+		if err != nil || len(open) != 1 {
+			t.Fatalf("got %d requests, %v, want one", len(open), err)
+		}
+		if _, err := Decide(ctx, db, "user:a", open[0].ID, true, ""); err != nil {
+			t.Fatal(err)
+		}
+		if n := ask(); n != 1 {
+			t.Errorf("one approval allowed %d calls", n)
 		}
 	})
 }

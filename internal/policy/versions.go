@@ -67,8 +67,7 @@ func Activate(ctx context.Context, db *store.DB, actor, source, note string, too
 		return Version{}, fmt.Errorf("%w: %w", ErrInvalid, errors.Join(problems...))
 	}
 	v := Version{Source: source, Hash: set.Hash, Note: note, Active: true, CreatedBy: actor, CreatedAt: store.Now()}
-	err = db.Tx(ctx, func(tx *store.Tx) error {
-		// Bumping first takes the lock that keeps version numbers unique.
+	err = db.Change(ctx, func(tx *store.Tx) error {
 		if err := store.Bump(ctx, tx); err != nil {
 			return err
 		}

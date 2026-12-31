@@ -180,29 +180,29 @@ func (c *Content) DropMedia() {
 // IsZero supports omitzero: absent content is left out, null is kept.
 func (c Content) IsZero() bool { return c.kind == contentAbsent }
 
-// MarshalJSON writes the content in the form it was read.
-func (c Content) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes the content in the form it was read.
+func (c Content) MarshalJSONTo(enc *jsontext.Encoder) error {
 	switch c.kind {
 	case contentParts:
-		return json.Marshal(c.parts)
+		return json.MarshalEncode(enc, c.parts)
 	case contentText:
-		return json.Marshal(c.text)
+		return enc.WriteToken(jsontext.String(c.text))
 	}
-	return []byte("null"), nil
+	return enc.WriteToken(jsontext.Null)
 }
 
-// UnmarshalJSON reads a string, a list of parts, or null.
-func (c *Content) UnmarshalJSON(b []byte) error {
-	switch jsontext.Value(b).Kind() {
+// UnmarshalJSONFrom reads a string, a list of parts, or null.
+func (c *Content) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	switch dec.PeekKind() {
 	case 'n':
 		*c = Content{kind: contentNull}
-		return nil
+		return dec.SkipValue()
 	case '"':
-		c.kind, c.parts = contentText, nil
-		return json.Unmarshal(b, &c.text)
+		*c = Content{kind: contentText}
+		return json.UnmarshalDecode(dec, &c.text)
 	case '[':
-		c.kind, c.text = contentParts, ""
-		return json.Unmarshal(b, &c.parts)
+		*c = Content{kind: contentParts}
+		return json.UnmarshalDecode(dec, &c.parts)
 	}
 	return errors.New("content must be a string or a list of parts")
 }

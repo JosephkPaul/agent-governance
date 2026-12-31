@@ -131,7 +131,7 @@ func Save(ctx context.Context, db *store.DB, actor string, b Budget) (Budget, er
 		b.ScopeID = ""
 	}
 	b.CreatedBy, b.CreatedAt = actor, store.Now()
-	err := db.Tx(ctx, func(tx *store.Tx) error {
+	err := db.Change(ctx, func(tx *store.Tx) error {
 		b.ID = ids.New("bdg")
 		if err := store.Scalar(ctx, tx, &b.ID, `SELECT id FROM budgets WHERE scope = ? AND scope_id = ? AND period = ?`, b.Scope, b.ScopeID, b.Period); err != nil {
 			return err
@@ -146,7 +146,7 @@ func Save(ctx context.Context, db *store.DB, actor string, b Budget) (Budget, er
 
 // Delete removes a budget.
 func Delete(ctx context.Context, db *store.DB, actor, id string) error {
-	return db.Tx(ctx, func(tx *store.Tx) error {
+	return db.Change(ctx, func(tx *store.Tx) error {
 		b, err := store.Get[Budget](ctx, tx, `SELECT `+store.Columns[Budget]()+` FROM budgets WHERE id = ?`, id)
 		if err != nil {
 			return err

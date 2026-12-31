@@ -114,6 +114,8 @@ function AdviceList({ advice }: { advice: Advice[] }) {
   )
 }
 
+const perSolved = (c: Cell) => (c.success > 0 ? c.cost_per_solved : Number.POSITIVE_INFINITY)
+
 function CellTable({ cells, withTask }: { cells: Cell[]; withTask?: boolean }) {
   return (
     <Table
@@ -125,7 +127,12 @@ function CellTable({ cells, withTask }: { cells: Cell[]; withTask?: boolean }) {
         { head: 'Model', cell: (c) => shortModel(c.model_id), sort: (c) => c.model_id },
         { head: 'Solved', cell: (c) => (c.sessions ? percent(c.success) : ''), sort: (c) => c.success, right: true },
         { head: 'Sessions', cell: (c) => count(c.sessions), sort: (c) => c.sessions, right: true },
-        { head: 'Per solved task', cell: (c) => (c.sessions ? money(c.cost_per_solved) : ''), sort: (c) => c.cost_per_solved, right: true },
+        {
+          head: 'Per solved task',
+          cell: (c) => c.sessions > 0 && (c.success > 0 ? money(c.cost_per_solved) : 'none solved'),
+          sort: perSolved,
+          right: true,
+        },
         { head: 'Steps', cell: (c) => (c.sessions ? c.steps.toFixed(1) : ''), sort: (c) => c.steps, right: true },
       ]}
     />

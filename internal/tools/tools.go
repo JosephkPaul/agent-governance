@@ -163,8 +163,10 @@ func NewManager(db *store.DB, keys *secrets.Keyring, log *slog.Logger) *Manager 
 }
 
 // List returns every server.
-func (m *Manager) List(ctx context.Context) ([]Server, error) {
-	return store.Select[Server](ctx, m.db, `SELECT `+store.Columns[Server]()+` FROM mcp_servers ORDER BY name`)
+func (m *Manager) List(ctx context.Context) ([]Server, error) { return list(ctx, m.db) }
+
+func list(ctx context.Context, q store.Queryer) ([]Server, error) {
+	return store.Select[Server](ctx, q, `SELECT `+store.Columns[Server]()+` FROM mcp_servers ORDER BY name`)
 }
 
 // Tools returns every tool of every server.
@@ -186,7 +188,7 @@ type Input struct {
 // Save adds a server, or changes the one with the given ID.
 func (m *Manager) Save(ctx context.Context, actor, id string, in Input) (Server, error) {
 	var s Server
-	err := m.db.Tx(ctx, func(tx *store.Tx) error {
+	err := m.db.Change(ctx, func(tx *store.Tx) error {
 		if id == "" {
 			s = Server{ID: ids.New("mcp"), Transport: HTTP, ManagedBy: managedByAPI, CreatedAt: store.Now()}
 		} else {
@@ -246,7 +248,7 @@ func save(ctx context.Context, tx *store.Tx, actor string, s Server) error {
 
 // Delete removes a server and its tools.
 func (m *Manager) Delete(ctx context.Context, actor, id string) error {
-	err := m.db.Tx(ctx, func(tx *store.Tx) error {
+	err := m.db.Change(ctx, func(tx *store.Tx) error {
 		s, err := store.Get[Server](ctx, tx, `SELECT `+store.Columns[Server]()+` FROM mcp_servers WHERE id = ?`, id)
 		if err != nil {
 			return err
@@ -274,15 +276,15 @@ func remove(ctx context.Context, tx *store.Tx, actor string, s Server) error {
 
 // SyncConfig makes the servers from the configuration file match the file.
 func (m *Manager) SyncConfig(ctx context.Context, wanted []config.Server) error {
-	existing, err := m.List(ctx)
-	if err != nil {
-		return err
-	}
-	byName := make(map[string]Server)
-	for _, s := range existing {
-		byName[s.Name] = s
-	}
-	return m.db.Tx(ctx, func(tx *store.Tx) error {
+	return m.db.Change(ctx, func(tx *store.Tx) error {
+		existing, err := list(ctx, tx)
+		if err != nil {
+			return err
+		}
+		byName := make(map[string]Server)
+		for _, s := range existing {
+			byName[s.Name] = s
+		}
 		for _, w := range wanted {
 			s, known := byName[w.Name]
 			delete(byName, w.Name)
@@ -338,7 +340,7 @@ type Verdict struct {
 // offers now.
 func (m *Manager) Decide(ctx context.Context, actor, id string, v Verdict) (Tool, error) {
 	var t Tool
-	err := m.db.Tx(ctx, func(tx *store.Tx) error {
+	err := m.db.Change(ctx, func(tx *store.Tx) error {
 		var err error
 		if t, err = store.Get[Tool](ctx, tx, `SELECT `+store.Columns[Tool]()+` FROM mcp_tools WHERE id = ?`, id); err != nil {
 			return err

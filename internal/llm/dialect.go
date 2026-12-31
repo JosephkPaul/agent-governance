@@ -25,6 +25,9 @@ const (
 	EmbeddingsAPI API = "embeddings"
 )
 
+// APIs lists the supported formats.
+var APIs = []API{ChatAPI, ResponsesAPI, MessagesAPI, EmbeddingsAPI}
+
 // Path returns the endpoint of an API below the backend's base URL.
 func (a API) Path() string {
 	switch a {
@@ -167,7 +170,8 @@ func (m *Meter) Tokens() Tokens {
 		// This API reports cached tokens beside, not within, the input tokens.
 		return Tokens{In: u.InputTokens + u.CacheRead + u.CacheCreation, Cached: u.CacheRead, Out: u.OutputTokens}
 	}
-	return Tokens{In: u.InputTokens + u.PromptTokens, Cached: u.InputDetails.CachedTokens, Out: u.OutputTokens}
+	in := u.InputTokens + u.PromptTokens
+	return Tokens{In: in, Cached: min(u.InputDetails.CachedTokens, in), Out: u.OutputTokens}
 }
 
 // Body reads a complete, non-streamed answer.

@@ -154,10 +154,14 @@ func savings(rules *control.Snapshot, arms *router.Arms, u Usage) Savings {
 			prices[d.ModelID] = d.Price.V
 		}
 	}
-	best := -1.0
+	best, work := -1.0, Totals{}
 	for _, used := range u.Models {
 		m := rules.Models[used.Key]
-		if _, offered := prices[used.Key]; !offered || m == nil || m.Lifecycle != catalog.Approved || m.Card.V.Kind != catalog.Chat {
+		if m != nil && m.Card.V.Kind != catalog.Chat {
+			continue // no chat model could have done this work
+		}
+		work.add(used.Totals)
+		if _, offered := prices[used.Key]; !offered || m == nil || m.Lifecycle != catalog.Approved {
 			continue
 		}
 		solved := 0.0 // of the work in this period, if this model had done all of it
@@ -174,8 +178,8 @@ func savings(rules *control.Snapshot, arms *router.Arms, u Usage) Savings {
 		}
 	}
 	if s.Reference != "" {
-		s.Without = router.Cost(prices[s.Reference], router.Load{In: u.Total.TokensIn, Cached: u.Total.TokensCached, Out: u.Total.TokensOut})
-		s.RoutedUSD = s.Without - u.Total.CostUSD
+		s.Without = router.Cost(prices[s.Reference], router.Load{In: work.TokensIn, Cached: work.TokensCached, Out: work.TokensOut})
+		s.RoutedUSD = s.Without - work.CostUSD
 	}
 	return s
 }

@@ -83,11 +83,15 @@ func TestExampleShowsTheDefaults(t *testing.T) {
 
 func TestLoadRejectsMistakes(t *testing.T) {
 	for body, want := range map[string]string{
-		"guard: {redact_secret: false}":                           "redact_secret",
-		"routing: {explore: 2}":                                   "routing.explore",
-		"backends: [{name: A, kind: ollama, url: 'http://x'}]":    "lower-case",
-		"backends: [{name: a, kind: ollama, url: 'file:///x'}]":   "http(s)",
-		"mcp_servers: [{name: a, url: 'http://x', command: [y]}]": "either url or command",
+		"guard: {redact_secret: false}":                                                           "redact_secret",
+		"routing: {explore: 2}":                                                                   "routing.explore",
+		"backends: [{name: A, kind: ollama, url: 'http://x'}]":                                    "lower-case",
+		"backends: [{name: a, kind: ollama, url: 'file:///x'}]":                                   "http(s)",
+		"mcp_servers: [{name: a, url: 'http://x', command: [y]}]":                                 "either url or command",
+		"lifecycle: {key_days: 0}":                                                                "key_days must be at least 1",
+		"limits: {steps_per_session: -1}":                                                         "steps_per_session must not be negative",
+		"catalog: {url: models.dev}":                                                              "catalog.url",
+		"backends: [{name: a, kind: ollama, url: 'http://x', models: [{name: m, price_in: -1}]}]": "price of \"m\"",
 	} {
 		if _, err := Load(write(t, body)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Load(%s) = %v, want an error about %q", body, err, want)

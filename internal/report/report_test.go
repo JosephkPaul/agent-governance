@@ -22,6 +22,7 @@ func TestReport(t *testing.T) {
 			{day(0), "a1", "strong", router.Writing, Totals{Calls: 1, TokensIn: million, TokensCached: million / 2, CostUSD: 5.5, TokensSaved: 1000, SavedUSD: 0.01}},
 			{day(1), "a1", "cheap", router.Writing, Totals{Calls: 3, TokensIn: 3 * million, CostUSD: 3}},
 			{day(6), "a2", "cheap", router.Question, Totals{Calls: 2, TokensIn: 2 * million, CostUSD: 2}},
+			{day(3), "a1", "vectors", router.Writing, Totals{Calls: 1, TokensIn: 90 * million, CostUSD: 1}},
 			{day(7), "a2", "cheap", router.Question, Totals{Calls: 9, TokensIn: million, CostUSD: 1}},
 			{day(14), "a2", "cheap", router.Question, Totals{Calls: 9, CostUSD: 1}}, // before both periods
 		}
@@ -41,12 +42,14 @@ func TestReport(t *testing.T) {
 		model("strong", 0.9, 10, 1, rules)
 		model("cheap", 0.7, 1, 1, rules)
 		model("unused", 0.99, 100, 100, rules)
+		model("vectors", 0.99, 0.01, 0.01, rules)
+		rules.Models["vectors"].Card.V.Kind = catalog.Embedding
 
 		u, err := Of(t.Context(), db, rules, router.NewArms(db), 7, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if u.Total.Calls != 6 || u.Previous.Calls != 9 || len(u.Daily) != 7 || u.Daily[6].Calls != 1 || u.Daily[0].Calls != 2 || u.Daily[3].Calls != 0 {
+		if u.Total.Calls != 7 || u.Previous.Calls != 9 || len(u.Daily) != 7 || u.Daily[6].Calls != 1 || u.Daily[0].Calls != 2 || u.Daily[4].Calls != 0 {
 			t.Errorf("wrong periods: %+v", u)
 		}
 		if u.Agents[0].Key != "a1" || u.Agents[0].Name != "One" || u.Models[0].Key != "strong" || len(u.Tasks) != 2 {

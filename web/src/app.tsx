@@ -15,7 +15,7 @@ import { SessionDetail, Sessions } from './pages/sessions'
 import { SettingsPage } from './pages/settings'
 import { ToolsPage } from './pages/tools'
 import { SessionContext } from './session'
-import { Ask, Button, Card, Page, Problem, Text } from './ui'
+import { Ask, Boundary, Button, Card, Page, Problem, Text } from './ui'
 
 interface Status {
   needs_setup: boolean
@@ -65,7 +65,13 @@ export function App() {
     )
   }
   if (user === undefined || !status) return null
-  if (!user) return <Gate setup={status.needs_setup} onUser={setUser} />
+  if (!user) {
+    const enter = (person: User) => {
+      setStatus({ ...status, needs_setup: false })
+      setUser(person)
+    }
+    return <Gate setup={status.needs_setup} onUser={enter} />
+  }
   return <Shell user={user} demo={status.demo} onSignOut={() => post('/logout').finally(() => setUser(null))} />
 }
 
@@ -208,7 +214,9 @@ function Shell({ user, demo, onSignOut }: { user: User; demo: boolean; onSignOut
               )}
             </div>
           )}
-          {Array.isArray(page) ? page[1](decodeURIComponent(path.slice(page[0].length))) : (page ?? <NotFound />)}
+          <Boundary key={path}>
+            {Array.isArray(page) ? page[1](decodeURIComponent(path.slice(page[0].length))) : (page ?? <NotFound />)}
+          </Boundary>
         </div>
       </div>
     </SessionContext>

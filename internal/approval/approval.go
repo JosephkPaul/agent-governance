@@ -75,17 +75,16 @@ func (r *Request) event(kind, actor, decision string) audit.Event {
 // approval never allows two calls: the caller must go ahead when the returned
 // status is Approved, and only then.
 func Obtain(ctx context.Context, db *store.DB, want Request) (Request, error) {
-	var r Request
-	err := db.Tx(ctx, func(tx *store.Tx) error {
-		now := store.Now()
-		found, err := store.Get[Request](ctx, tx, `SELECT `+store.Columns[Request]()+` FROM approvals
-			WHERE agent_id = ? AND subject = ? AND digest = ? AND status IN ('pending', 'approved', 'rejected') AND expires_at > ?
-			ORDER BY requested_at DESC LIMIT 1`, want.AgentID, want.Subject, want.Digest, now)
+	settled := func(r Request, err error) bool { return err == nil && (r.Status != Approved || r.Kind != ToolCall) }
+	r, err := find(ctx, db, want)
+	if settled(r, err) {
+		return r, nil // agents ask again and again while they wait
+	}
+	err = db.Change(ctx, func(tx *store.Tx) error {
+		if r, err = find(ctx, tx, want); settled(r, err) {
+			return nil
+		}
 		if err == nil {
-			r = found
-			if r.Status != Approved || r.Kind != ToolCall {
-				return nil
-			}
 			n, err := tx.Exec(ctx, `UPDATE approvals SET status = ? WHERE id = ? AND status = ?`, Used, r.ID, Approved)
 			if err == nil && n == 0 {
 				return ErrState // another call was quicker
@@ -95,6 +94,7 @@ func Obtain(ctx context.Context, db *store.DB, want Request) (Request, error) {
 		if !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
+		now := store.Now()
 		r = want
 		r.ID, r.Status, r.RequestedAt, r.ExpiresAt = ids.New("apr"), Pending, now, store.At(now.Add(waitFor))
 		if err := store.Insert(ctx, tx, "approvals", r); err != nil {
@@ -103,6 +103,12 @@ func Obtain(ctx context.Context, db *store.DB, want Request) (Request, error) {
 		return audit.Write(ctx, tx, r.event("approval.request", "agent:"+r.AgentID, audit.NeedsApproval))
 	})
 	return r, err
+}
+
+func find(ctx context.Context, q store.Queryer, want Request) (Request, error) {
+	return store.Get[Request](ctx, q, `SELECT `+store.Columns[Request]()+` FROM approvals
+		WHERE agent_id = ? AND subject = ? AND digest = ? AND status IN ('pending', 'approved', 'rejected') AND expires_at > ?
+		ORDER BY requested_at DESC LIMIT 1`, want.AgentID, want.Subject, want.Digest, store.Now())
 }
 
 // Granted returns the subjects that an agent may use because of approvals that

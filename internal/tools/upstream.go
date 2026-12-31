@@ -233,7 +233,7 @@ func (m *Manager) Refresh(ctx context.Context) (bool, error) {
 		if !r.server.Enabled {
 			continue
 		}
-		err := m.db.Tx(ctx, func(tx *store.Tx) error {
+		err := m.db.Change(ctx, func(tx *store.Tx) error {
 			c, err := m.apply(ctx, tx, r)
 			changed = changed || c
 			return err

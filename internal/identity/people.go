@@ -115,7 +115,7 @@ func (p *People) Create(ctx context.Context, actor, email, name, password string
 		return User{}, fmt.Errorf("%w: the password needs at least %d characters", ErrInvalid, minPassword)
 	}
 	u := User{ID: ids.New("usr"), Email: addr.Address, Name: strings.TrimSpace(name), Role: role, PasswordHash: hashPassword(password), CreatedAt: store.Now()}
-	err = p.db.Tx(ctx, func(tx *store.Tx) error {
+	err = p.db.Change(ctx, func(tx *store.Tx) error {
 		var taken int
 		if err := store.Scalar(ctx, tx, &taken, `SELECT COUNT(*) FROM users WHERE email = ?`, u.Email); err != nil {
 			return err
@@ -137,7 +137,7 @@ func (p *People) SetAccess(ctx context.Context, actor, id string, role Role, dis
 	if !slices.Contains(roles, role) {
 		return fmt.Errorf("%w: unknown role %q", ErrInvalid, role)
 	}
-	return p.db.Tx(ctx, func(tx *store.Tx) error {
+	return p.db.Change(ctx, func(tx *store.Tx) error {
 		u, err := store.Get[User](ctx, tx, `SELECT * FROM users WHERE id = ?`, id)
 		if err != nil {
 			return err
@@ -165,7 +165,7 @@ func (p *People) SetPassword(ctx context.Context, actor, id, password string) er
 		return fmt.Errorf("%w: the password needs at least %d characters", ErrInvalid, minPassword)
 	}
 	hash := hashPassword(password)
-	return p.db.Tx(ctx, func(tx *store.Tx) error {
+	return p.db.Change(ctx, func(tx *store.Tx) error {
 		u, err := store.Get[User](ctx, tx, `SELECT * FROM users WHERE id = ?`, id)
 		if err != nil {
 			return err

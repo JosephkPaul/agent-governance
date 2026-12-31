@@ -197,7 +197,7 @@ func (r *Registry) Create(ctx context.Context, actor, origin string, spec Spec) 
 		ID: ids.New("agt"), Slug: slugify(spec.Name), Origin: origin, Approval: Pending, Containment: Active,
 		Spec: store.JSON[Spec]{V: spec}, RequestedBy: actor, CreatedBy: actor, CreatedAt: now, UpdatedAt: now,
 	}
-	err := r.db.Tx(ctx, func(tx *store.Tx) error {
+	err := r.db.Change(ctx, func(tx *store.Tx) error {
 		var taken int
 		if err := store.Scalar(ctx, tx, &taken, `SELECT COUNT(*) FROM agents WHERE slug = ?`, a.Slug); err != nil {
 			return err
@@ -326,27 +326,19 @@ func (r *Registry) Contain(ctx context.Context, actor, id, state, reason string)
 
 func (r *Registry) modify(ctx context.Context, id string, fn func(*store.Tx, *Agent) error) (Agent, error) {
 	var a Agent
-	err := r.db.Tx(ctx, func(tx *store.Tx) error {
+	err := r.db.Change(ctx, func(tx *store.Tx) error {
 		var err error
 		if a, err = get(ctx, tx, id); err != nil {
 			return err
 		}
-		// The update time guards against a concurrent change.
-		seen := a.UpdatedAt
 		a.UpdatedAt = store.Now()
-		if !a.UpdatedAt.After(seen.Time) {
-			a.UpdatedAt = store.At(seen.Add(time.Millisecond))
-		}
 		if err := fn(tx, &a); err != nil {
 			return err
 		}
-		n, err := tx.Exec(ctx, `UPDATE agents SET approval = ?, containment = ?, containment_reason = ?, spec = ?, proposed = ?, requested_by = ?,
-			revision = ?, approved_by = ?, approved_at = ?, review_due = ?, tokens_valid_from = ?, updated_at = ? WHERE id = ? AND updated_at = ?`,
+		_, err = tx.Exec(ctx, `UPDATE agents SET approval = ?, containment = ?, containment_reason = ?, spec = ?, proposed = ?, requested_by = ?,
+			revision = ?, approved_by = ?, approved_at = ?, review_due = ?, tokens_valid_from = ?, updated_at = ? WHERE id = ?`,
 			a.Approval, a.Containment, a.ContainmentReason, a.Spec, a.Proposed, a.RequestedBy,
-			a.Revision, a.ApprovedBy, a.ApprovedAt, a.ReviewDue, a.TokensValidFrom, a.UpdatedAt, a.ID, seen)
-		if err == nil && n == 0 {
-			return fmt.Errorf("%w: the agent was changed by someone else, try again", ErrState)
-		}
+			a.Revision, a.ApprovedBy, a.ApprovedAt, a.ReviewDue, a.TokensValidFrom, a.UpdatedAt, a.ID)
 		return err
 	})
 	return a, err

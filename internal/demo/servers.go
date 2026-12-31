@@ -270,6 +270,21 @@ func (w *world) tool(ctx context.Context, agent, session string, call toolCall) 
 	return text.String(), nil
 }
 
+// await returns when the platform answers, or when the context ends.
+func (w *world) await(ctx context.Context) {
+	for ctx.Err() == nil {
+		r, err := http.NewRequestWithContext(ctx, http.MethodGet, w.app.Config.Gateway.PublicURL+"/readyz", http.NoBody)
+		if err != nil {
+			return
+		}
+		if res, err := http.DefaultClient.Do(r); err == nil {
+			_ = res.Body.Close()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func (w *world) post(ctx context.Context, path, agent, session string, body []byte) ([]byte, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, w.app.Config.Gateway.PublicURL+path, strings.NewReader(string(body)))
 	if err != nil {

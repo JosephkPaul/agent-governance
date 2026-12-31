@@ -1,4 +1,4 @@
-import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type ButtonHTMLAttributes, Component, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { type Loaded, useAction } from './lib/api'
 import { Link, navigate } from './lib/router'
 
@@ -105,6 +105,29 @@ export function Problem({ children }: { children: ReactNode }) {
       <span>{children}</span>
     </p>
   ) : null
+}
+
+// Boundary shows the fault of a page in its place, so that the rest of the
+// dashboard, and with it the emergency stop, stays usable.
+export class Boundary extends Component<{ children: ReactNode }, { fault?: Error }> {
+  override state: { fault?: Error } = {}
+
+  static getDerivedStateFromError(fault: Error) {
+    return { fault }
+  }
+
+  override render() {
+    const { fault } = this.state
+    if (!fault) return this.props.children
+    return (
+      <Page title="This page cannot be shown">
+        <Problem>{fault.message}</Problem>
+        <div>
+          <Button onClick={() => location.reload()}>Load it again</Button>
+        </div>
+      </Page>
+    )
+  }
 }
 
 // Load shows the data of a request, its error, or that it is under way. While
@@ -469,15 +492,18 @@ export function Secret({ value, children }: { value: string; children: ReactNode
       <p>{children}</p>
       <div className="row">
         <code>{value}</code>
-        <Button
-          small
-          onClick={async () => {
-            await navigator.clipboard.writeText(value)
-            setCopied(true)
-          }}
-        >
-          {copied ? 'Copied' : 'Copy'}
-        </Button>
+        {/* Browsers offer the clipboard only over HTTPS and on this machine. */}
+        {navigator.clipboard && (
+          <Button
+            small
+            onClick={async () => {
+              await navigator.clipboard.writeText(value)
+              setCopied(true)
+            }}
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+        )}
       </div>
     </div>
   )

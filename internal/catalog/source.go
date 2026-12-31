@@ -146,7 +146,7 @@ func Parse(raw []byte) ([]Card, error) {
 		return nil, errors.New("catalog: the file lists no open-weight models")
 	}
 	slices.SortFunc(cards, func(a, b Card) int { return strings.Compare(a.ID, b.ID) })
-	return cards, nil
+	return slices.CompactFunc(cards, func(a, b Card) bool { return a.ID == b.ID }), nil
 }
 
 func kindOf(m sourceModel) string {

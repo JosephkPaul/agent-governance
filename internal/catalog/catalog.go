@@ -76,7 +76,7 @@ func (c *Catalog) EnsureSeed(ctx context.Context) error {
 // and cards that an administrator wrote are never replaced.
 func (c *Catalog) Sync(ctx context.Context, source string, cards []Card) ([]string, error) {
 	added := []string{}
-	err := c.db.Tx(ctx, func(tx *store.Tx) error {
+	err := c.db.Change(ctx, func(tx *store.Tx) error {
 		existing, err := store.Select[Model](ctx, tx, `SELECT `+store.Columns[Model]()+` FROM models`)
 		if err != nil {
 			return err
@@ -125,7 +125,7 @@ func (c *Catalog) Decide(ctx context.Context, actor, id, state, note string) err
 	if !slices.Contains(Lifecycles, state) {
 		return fmt.Errorf("%w: unknown lifecycle state %q", ErrInvalid, state)
 	}
-	return c.db.Tx(ctx, func(tx *store.Tx) error { return Decide(ctx, tx, actor, id, state, note) })
+	return c.db.Change(ctx, func(tx *store.Tx) error { return Decide(ctx, tx, actor, id, state, note) })
 }
 
 // Decide is the transactional form of Catalog.Decide.
@@ -162,7 +162,7 @@ func (c *Catalog) PutCustom(ctx context.Context, actor string, card Card) error 
 	if card.Released == "" {
 		card.Released = time.Now().UTC().Format(time.DateOnly)
 	}
-	return c.db.Tx(ctx, func(tx *store.Tx) error {
+	return c.db.Change(ctx, func(tx *store.Tx) error {
 		now := store.Now()
 		m, err := store.Get[Model](ctx, tx, `SELECT `+store.Columns[Model]()+` FROM models WHERE id = ?`, card.ID)
 		if errors.Is(err, store.ErrNotFound) {

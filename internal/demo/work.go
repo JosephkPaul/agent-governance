@@ -108,6 +108,7 @@ const hard = .85
 // keepBusy lets the agents work until the context ends. It begins with hard
 // runs, so that a model that gets stuck and is replaced can be seen at once.
 func (w *world) keepBusy(ctx context.Context) {
+	w.await(ctx)
 	for i := range jobs {
 		go func() {
 			for difficulty := hard; ctx.Err() == nil; difficulty = rand.Float64() {

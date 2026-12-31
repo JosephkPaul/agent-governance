@@ -186,7 +186,7 @@ func advise(cells []Cell) []Advice {
 			Task: c.Task, ModelID: c.ModelID, Instead: incumbent.ModelID,
 			Difference: c.Adjusted - incumbent.Adjusted, Margin: stats.AnyTime(sd, float64(min(c.Sessions, incumbent.Sessions))),
 		}
-		if incumbent.CostPerSolved > 0 {
+		if incumbent.CostPerSolved > 0 && c.Success > 0 {
 			a.Saving = 1 - c.CostPerSolved/incumbent.CostPerSolved
 		}
 		switch {

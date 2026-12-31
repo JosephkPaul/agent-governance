@@ -33,6 +33,20 @@ func TestRequestKeepsUnknownFields(t *testing.T) {
 	}
 }
 
+// Agents cut texts in the middle of an emoji, and other servers accept that.
+func TestHalfCharacters(t *testing.T) {
+	for _, content := range []string{`"cut \ud83d"`, `[{"type":"text","type":"text","text":"cut \ud83d"}]`} {
+		r, err := ParseRequest([]byte(`{"model":"m","messages":[{"role":"user","content":` + content + `}]}`))
+		if err != nil || r.Messages[0].Content.Text() != "cut \uFFFD" {
+			t.Errorf("%s: got %+v, %v", content, r.Messages, err)
+			continue
+		}
+		if out, err := Encode(r); err != nil || !strings.Contains(string(out), "cut \uFFFD") {
+			t.Errorf("%s: got %s, %v", content, out, err)
+		}
+	}
+}
+
 const stream = `: keep-alive
 
 data: {"id":"1","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}

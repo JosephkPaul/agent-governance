@@ -14,10 +14,15 @@ export function Approvals({ id }: { id?: string }) {
 }
 
 function One({ id }: { id: string }) {
+  const { overview } = useMe()
   const state = useApi<Approval>(`/approvals/${encodeURIComponent(id)}`, 5)
+  const changed = () => {
+    state.reload()
+    overview.reload()
+  }
   return (
     <Page title="Approval" actions={<Link href="/approvals">All approvals</Link>}>
-      <Load state={state}>{(request) => <Request request={request} onChange={state.reload} />}</Load>
+      <Load state={state}>{(request) => <Request request={request} onChange={changed} />}</Load>
     </Page>
   )
 }

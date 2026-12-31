@@ -440,7 +440,7 @@ func (c *checker) allowed() []catalog.Class {
 // Update makes the stored findings match what a check has found. A finding
 // that a person dismissed stays dismissed for as long as the problem exists.
 func Update(ctx context.Context, db *store.DB, found []Finding) error {
-	return db.Tx(ctx, func(tx *store.Tx) error {
+	return db.Change(ctx, func(tx *store.Tx) error {
 		stored, err := store.Select[Finding](ctx, tx, `SELECT `+store.Columns[Finding]()+` FROM findings`)
 		if err != nil {
 			return err
@@ -503,7 +503,7 @@ func Dismiss(ctx context.Context, db *store.DB, actor, id, reason string, dismis
 	if !dismiss {
 		from, to, by, reason = Dismissed, Open, "", ""
 	}
-	return db.Tx(ctx, func(tx *store.Tx) error {
+	return db.Change(ctx, func(tx *store.Tx) error {
 		n, err := tx.Exec(ctx, `UPDATE findings SET status = ?, note = ?, closed_by = ? WHERE id = ? AND status = ?`, to, reason, by, id, from)
 		if err != nil {
 			return err

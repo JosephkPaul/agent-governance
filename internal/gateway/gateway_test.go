@@ -34,6 +34,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/store"
 	"github.com/JosephkPaul/agent-governance/internal/store/storetest"
 	"github.com/JosephkPaul/agent-governance/internal/tokens"
+	"github.com/JosephkPaul/agent-governance/internal/trace"
 )
 
 // models is a model server whose behaviour a test can change.
@@ -237,6 +238,31 @@ func TestChat(t *testing.T) {
 		p.chat(404, `{"model":"no-such-model","messages":[{"role":"user","content":"Hi"}]}`)
 		p.chat(400, `{"model":"auto:nonsense","messages":[{"role":"user","content":"Hi"}]}`)
 		p.chat(400, `not json`)
+	})
+}
+
+// Agents cut texts in the middle of an emoji, and clients send names in other
+// encodings. Neither may stop the work, or the pages that show it.
+func TestOddCharacters(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		m := newModels(t, "lab/small")
+		p := newPlatform(t, db, nil, m)
+		ask := `{"model":"auto","messages":[{"role":"user","content":[{"type":"text","text":"half \ud83d and zero \u0000"}]},
+			{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"read\u0000file","arguments":"{\"path\":\"\ud83d\"}"}}]},
+			{"role":"tool","tool_call_id":"c1","content":"cut \ud83d"}]}`
+		resp, _ := p.chat(200, ask, "X-Agentgov-Session", "caf\xe9 7")
+		if text := m.last().Messages[2].Content; text.Text() != "cut \uFFFD" {
+			t.Errorf("the model got %q", text.Text())
+		}
+		first := p.session(resp)
+		resp, _ = p.chat(200, ask, "X-Agentgov-Session", "caf\xe9 7")
+		if again := p.session(resp); again.ID != first.ID || again.ExternalID != "caf\uFFFD 7" {
+			t.Errorf("got %+v, want the session %s", again, first.ID)
+		}
+		spans, err := trace.OfSession(t.Context(), db, first.ID)
+		if _, broken := json.Marshal(spans); err != nil || broken != nil || len(spans) < 3 {
+			t.Errorf("got %d spans, %v, %v", len(spans), err, broken)
+		}
 	})
 }
 

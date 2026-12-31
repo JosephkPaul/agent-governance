@@ -17,9 +17,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
@@ -141,11 +143,11 @@ func (db *DB) Kind() string {
 
 // Exec runs a statement and returns the number of affected rows.
 func (db *DB) Exec(ctx context.Context, query string, args ...any) (int64, error) {
-	return affected(db.write.ExecContext(ctx, db.rebind(query), args...))
+	return affected(db.write.ExecContext(ctx, db.rebind(query), clean(args)...))
 }
 
 func (db *DB) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return db.read.QueryContext(ctx, db.rebind(query), args...)
+	return db.read.QueryContext(ctx, db.rebind(query), clean(args)...)
 }
 
 // Tx is a running transaction.
@@ -156,14 +158,60 @@ type Tx struct {
 
 // Exec runs a statement and returns the number of affected rows.
 func (t *Tx) Exec(ctx context.Context, query string, args ...any) (int64, error) {
-	return affected(t.tx.ExecContext(ctx, t.db.rebind(query), args...))
+	return affected(t.tx.ExecContext(ctx, t.db.rebind(query), clean(args)...))
 }
 
 func (t *Tx) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return t.tx.QueryContext(ctx, t.db.rebind(query), args...)
+	return t.tx.QueryContext(ctx, t.db.rebind(query), clean(args)...)
 }
 
-// Tx runs fn in a transaction and commits when fn returns nil.
+// clean makes text from outside fit to be stored and shown: PostgreSQL refuses
+// zero bytes, and it refuses what is not UTF-8, as JSON does.
+func clean(args []any) []any {
+	copied := false
+	for i, a := range args {
+		s, ok := a.(string)
+		if !ok || utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 {
+			continue
+		}
+		if !copied {
+			args, copied = slices.Clone(args), true
+		}
+		args[i] = strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
+	}
+	return args
+}
+
+// Change runs fn in a transaction like Tx, but never two of them at a time. So
+// fn can rely on what it has read until it writes. Everything that people
+// decide goes through here: agents, models, servers, tools, rules, accounts.
+func (db *DB) Change(ctx context.Context, fn func(*Tx) error) error {
+	return db.Tx(ctx, func(tx *Tx) error {
+		if err := tx.lock(ctx, changeLock); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+// Advisory locks of the platform on PostgreSQL.
+const (
+	migrationLock = 7238412
+	changeLock    = 7238413
+)
+
+// lock waits until no other transaction holds a lock. SQLite has only one
+// writer at a time anyway.
+func (t *Tx) lock(ctx context.Context, id int64) error {
+	if !t.db.postgres {
+		return nil
+	}
+	_, err := t.Exec(ctx, `SELECT pg_advisory_xact_lock(?)`, id)
+	return err
+}
+
+// Tx runs fn in a transaction and commits when fn returns nil. On PostgreSQL
+// others can change what fn has read before it writes.
 func (db *DB) Tx(ctx context.Context, fn func(*Tx) error) error {
 	tx, err := db.write.BeginTx(ctx, nil)
 	if err != nil {
@@ -236,10 +284,8 @@ func (db *DB) migrate(ctx context.Context) error {
 			return err
 		}
 		err = db.Tx(ctx, func(tx *Tx) error {
-			if db.postgres {
-				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7238412)`); err != nil {
-					return err
-				}
+			if err := tx.lock(ctx, migrationLock); err != nil {
+				return err
 			}
 			var seen int
 			if err := Scalar(ctx, tx, &seen, `SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name); err != nil || seen > 0 {

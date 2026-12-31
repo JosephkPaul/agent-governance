@@ -106,8 +106,10 @@ func NewManager(db *store.DB, keys *secrets.Keyring, log *slog.Logger) *Manager 
 }
 
 // List returns every server.
-func (m *Manager) List(ctx context.Context) ([]Backend, error) {
-	return store.Select[Backend](ctx, m.db, `SELECT `+store.Columns[Backend]()+` FROM backends ORDER BY name`)
+func (m *Manager) List(ctx context.Context) ([]Backend, error) { return list(ctx, m.db) }
+
+func list(ctx context.Context, q store.Queryer) ([]Backend, error) {
+	return store.Select[Backend](ctx, q, `SELECT `+store.Columns[Backend]()+` FROM backends ORDER BY name`)
 }
 
 // Deployments returns every model on every server.
@@ -135,7 +137,7 @@ type Input struct {
 // Save adds a server, or changes the one with the given ID.
 func (m *Manager) Save(ctx context.Context, actor, id string, in Input) (Backend, error) {
 	var b Backend
-	err := m.db.Tx(ctx, func(tx *store.Tx) error {
+	err := m.db.Change(ctx, func(tx *store.Tx) error {
 		if id == "" {
 			b = Backend{ID: ids.New("bck"), ManagedBy: managedByAPI, CreatedAt: store.Now()}
 		} else {
@@ -175,6 +177,11 @@ func (m *Manager) apply(b *Backend, in Input) error {
 		return fmt.Errorf("%w: enter an http(s) URL without credentials", ErrInvalid)
 	case in.MaxConcurrency < 0:
 		return fmt.Errorf("%w: max_concurrency must not be negative", ErrInvalid)
+	}
+	for _, api := range in.APIs {
+		if !slices.Contains(llm.APIs, api) {
+			return fmt.Errorf("%w: there is no request format %q, only %v", ErrInvalid, api, llm.APIs)
+		}
 	}
 	if in.BaseURL != b.BaseURL && in.APIKey == nil {
 		b.Credential = "" // a stored key must not go to a new address unseen
@@ -221,7 +228,7 @@ func (m *Manager) store(ctx context.Context, tx *store.Tx, actor string, b Backe
 
 // Delete removes a server and its deployments.
 func (m *Manager) Delete(ctx context.Context, actor, id string) error {
-	return m.db.Tx(ctx, func(tx *store.Tx) error {
+	return m.db.Change(ctx, func(tx *store.Tx) error {
 		b, err := store.Get[Backend](ctx, tx, `SELECT `+store.Columns[Backend]()+` FROM backends WHERE id = ?`, id)
 		if err != nil {
 			return err
@@ -245,15 +252,15 @@ func (m *Manager) remove(ctx context.Context, tx *store.Tx, actor string, b Back
 
 // SyncConfig makes the servers from the configuration file match the file.
 func (m *Manager) SyncConfig(ctx context.Context, wanted []config.Backend) error {
-	existing, err := m.List(ctx)
-	if err != nil {
-		return err
-	}
-	byName := make(map[string]Backend)
-	for _, b := range existing {
-		byName[b.Name] = b
-	}
-	return m.db.Tx(ctx, func(tx *store.Tx) error {
+	return m.db.Change(ctx, func(tx *store.Tx) error {
+		existing, err := list(ctx, tx)
+		if err != nil {
+			return err
+		}
+		byName := make(map[string]Backend)
+		for _, b := range existing {
+			byName[b.Name] = b
+		}
 		for _, w := range wanted {
 			b, known := byName[w.Name]
 			delete(byName, w.Name)

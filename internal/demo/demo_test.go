@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net"
-	"net/http"
 	"slices"
 	"sync"
 	"testing"
@@ -61,13 +60,7 @@ func TestDemo(t *testing.T) {
 		}
 	}
 
-	for range 200 {
-		if res, err := http.Get(cfg.Gateway.PublicURL + "/readyz"); err == nil {
-			_ = res.Body.Close()
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	w.await(ctx)
 	// Every job runs to its end, except the one that waits for a person.
 	var all sync.WaitGroup
 	for i := range jobs {

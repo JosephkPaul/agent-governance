@@ -74,7 +74,7 @@ func (a *API) insight(mux *http.ServeMux) {
 		return map[string]any{"analysis": analysis, "decisions": rows}, nil
 	})
 	a.on(mux, "GET /sessions", identity.Viewer, func(r *request) (any, error) {
-		f := session.Filter{AgentID: r.query("agent"), Task: r.query("task"), ModelID: r.query("model"), Limit: min(r.number("limit", 50), 200)}
+		f := session.Filter{AgentID: r.query("agent"), Task: r.query("task"), Model: r.query("model"), Limit: min(r.number("limit", 50), 200)}
 		if t, err := time.Parse(time.RFC3339, r.query("before")); err == nil {
 			f.Before = store.At(t)
 		}

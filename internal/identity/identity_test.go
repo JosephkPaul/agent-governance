@@ -2,6 +2,8 @@ package identity
 
 import (
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,6 +80,37 @@ func TestAccessChangesSignOutAndKeepAnAdmin(t *testing.T) {
 	if _, _, err := p.Authenticate(ctx, token); !errors.Is(err, ErrCredentials) {
 		t.Fatalf("tokens of a disabled user must stop working, got %v", err)
 	}
+}
+
+// Two administrators who remove each other at the same moment must not leave
+// the platform without one.
+func TestOneAdministratorStays(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		p, ctx := newPeople(t, db), t.Context()
+		var admins []User
+		for _, email := range []string{"a@example.com", "b@example.com"} {
+			u, err := p.Create(ctx, "test", email, "", password, Admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			admins = append(admins, u)
+		}
+		var refused atomic.Int32
+		var wg sync.WaitGroup
+		for _, u := range admins {
+			wg.Go(func() {
+				if err := p.SetAccess(ctx, "test", u.ID, Viewer, false); errors.Is(err, ErrLastAdmin) {
+					refused.Add(1)
+				} else if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if refused.Load() != 1 {
+			t.Errorf("%d of 2 changes were refused, want 1", refused.Load())
+		}
+	})
 }
 
 func TestRoles(t *testing.T) {

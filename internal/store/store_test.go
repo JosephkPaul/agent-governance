@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,21 @@ func TestRoundTrip(t *testing.T) {
 	})
 }
 
+func TestTextFromOutsideIsCleaned(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		if err := store.Insert(t.Context(), db, "budgets", budget{ID: "b1", CreatedBy: "caf\xe9 \x00zero"}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Get[budget](t.Context(), db, "SELECT * FROM budgets WHERE created_by = ?", "caf\xe9 \x00zero")
+		if err != nil || got.CreatedBy != "caf\uFFFD zero" {
+			t.Errorf("got %q, %v", got.CreatedBy, err)
+		}
+		if v, err := (store.JSON[string]{V: "caf\xe9 \x00"}).Value(); v != "\"caf\uFFFD \\u0000\"" || err != nil {
+			t.Errorf("got %v, %v", v, err)
+		}
+	})
+}
+
 // The name of a directory may contain what has a meaning in a URL, and only the
 // owner may read the files.
 func TestDatabaseFile(t *testing.T) {
@@ -91,6 +107,37 @@ func TestTxRollsBack(t *testing.T) {
 		var n int
 		if err := store.Scalar(t.Context(), db, &n, "SELECT COUNT(*) FROM budgets"); err != nil || n != 0 {
 			t.Fatalf("got %d rows, %v; want none", n, err)
+		}
+	})
+}
+
+// What a change has read must still be true when it writes.
+func TestChangesDoNotOverlap(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		ctx := t.Context()
+		if err := store.Insert(ctx, db, "budgets", budget{ID: "b1"}); err != nil {
+			t.Fatal(err)
+		}
+		const changes = 20
+		var wg sync.WaitGroup
+		for range changes {
+			wg.Go(func() {
+				if err := db.Change(ctx, func(tx *store.Tx) error {
+					b, err := store.Get[budget](ctx, tx, "SELECT * FROM budgets WHERE id = 'b1'")
+					if err != nil {
+						return err
+					}
+					time.Sleep(time.Millisecond)
+					b.LimitTokens++
+					return store.Upsert(ctx, tx, "budgets", "id", b)
+				}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if b, err := store.Get[budget](ctx, db, "SELECT * FROM budgets WHERE id = 'b1'"); err != nil || b.LimitTokens != changes {
+			t.Errorf("%d of %d changes are left, %v", b.LimitTokens, changes, err)
 		}
 	})
 }

@@ -69,7 +69,7 @@ func (m *Manager) Refresh(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	changed := false
-	err = m.db.Tx(ctx, func(tx *store.Tx) error {
+	err = m.db.Change(ctx, func(tx *store.Tx) error {
 		s, err := newSync(ctx, tx)
 		if err != nil {
 			return err

@@ -46,8 +46,9 @@ export interface Loaded<T> {
   reload: () => void
 }
 
-// useApi loads a path and keeps it fresh while the page is visible. Until new
-// data arrives the old data stays, so nothing jumps.
+// useApi loads a path, also in a tab that opens in the background, and keeps it
+// fresh while the page is visible. Until new data arrives the old data stays,
+// so nothing jumps.
 export function useApi<T>(path: string | null, seconds = 0): Loaded<T> {
   const [state, setState] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: path !== null })
   const [round, setRound] = useState(0)
@@ -58,9 +59,9 @@ export function useApi<T>(path: string | null, seconds = 0): Loaded<T> {
     if (path === null) return
     const abort = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
-    const load = async () => {
+    const load = async (first = false) => {
       try {
-        if (document.visibilityState === 'visible') {
+        if (first || document.visibilityState === 'visible') {
           const data = await get<T>(path, abort.signal)
           setState({ data, loading: false })
         }
@@ -71,7 +72,7 @@ export function useApi<T>(path: string | null, seconds = 0): Loaded<T> {
       if (seconds > 0 && !abort.signal.aborted) timer = setTimeout(load, seconds * 1000)
     }
     setState((old) => ({ ...old, loading: true }))
-    load()
+    load(true)
     return () => {
       abort.abort()
       clearTimeout(timer)

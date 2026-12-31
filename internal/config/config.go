@@ -264,9 +264,22 @@ func (c *Config) validate() error {
 		check(err == nil, "routing.aliases: %q is not a valid pattern", pattern)
 	}
 	check(c.Tokens.CompactAt >= 20 && c.Tokens.CompactAt <= 95, "tokens.compact_at_percent must be between 20 and 95")
-	check(c.Tokens.KeepRecent >= 1, "tokens.keep_recent_steps must be at least 1")
-	check(c.Retain.AuditDays >= 0 && c.Retain.TraceDays >= 1, "retention must keep traces for at least one day")
+	for name, v := range map[string]int{
+		"tokens.keep_recent_steps": c.Tokens.KeepRecent, "lifecycle.key_days": c.Lifecycle.KeyDays,
+		"lifecycle.review_days": c.Lifecycle.ReviewDays, "retention.trace_days": c.Retain.TraceDays,
+	} {
+		check(v >= 1, "%s must be at least 1", name)
+	}
+	for name, v := range map[string]int{ // 0 switches them off
+		"limits.requests_per_minute": c.Limits.RequestsPerMinute, "limits.concurrent_requests": c.Limits.Concurrency,
+		"limits.steps_per_session": c.Limits.StepsPerSession, "limits.repeated_calls": c.Limits.RepeatedCalls,
+		"lifecycle.idle_days": c.Lifecycle.IdleDays, "lifecycle.suspend_idle_after_days": c.Lifecycle.SuspendDays,
+		"tokens.max_tool_result_tokens": c.Tokens.MaxToolResult, "retention.audit_days": c.Retain.AuditDays,
+	} {
+		check(v >= 0, "%s must not be negative", name)
+	}
 	check(c.Catalog.Interval == 0 || c.Catalog.Interval >= time.Minute, "catalog.interval must be 0s (off) or at least 1m")
+	check(c.Catalog.Interval == 0 || validURL(c.Catalog.URL), "catalog.url must be an http(s) URL")
 	check(slices.Contains([]string{"debug", "info", "warn", "error"}, c.LogLevel), "log_level must be debug, info, warn, or error")
 	for name, v := range map[string]string{"gateway.public_url": c.Gateway.PublicURL, "admin.public_url": c.Admin.PublicURL} {
 		check(validURL(v), "%s must be an http(s) URL", name)
@@ -277,6 +290,11 @@ func (c *Config) validate() error {
 		check(!seen["b:"+b.Name], "backend %q is defined twice", b.Name)
 		check(validURL(b.URL), "backend %q needs an http(s) url", b.Name)
 		check(slices.Contains([]string{"ollama", "openai"}, b.Kind), `backend %q: kind must be "ollama" or "openai"`, b.Name)
+		for _, m := range b.Models {
+			for _, price := range []*float64{m.PriceIn, m.PriceCached, m.PriceOut} {
+				check(price == nil || *price >= 0, "backend %q: a price of %q is negative", b.Name, m.Name)
+			}
+		}
 		seen["b:"+b.Name] = true
 	}
 	for _, s := range c.Servers {

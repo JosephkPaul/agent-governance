@@ -131,8 +131,11 @@ function Register({ from, onClose, onDone }: { from: string; onClose: () => void
         onClose={onClose}
         onSave={async (spec) => {
           const agent = await post<Agent>('/agents', spec)
-          if (seen) await post(`/discoveries/${seen.id}/resolve`, { status: 'registered', agent_id: agent.id })
-          onDone(agent)
+          try {
+            if (seen) await post(`/discoveries/${seen.id}/resolve`, { status: 'registered', agent_id: agent.id })
+          } finally {
+            onDone(agent) // the finding stays open if this fails
+          }
         }}
       />
     </Dialog>

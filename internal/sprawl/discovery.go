@@ -60,7 +60,7 @@ var ErrSighting = errors.New("a sighting needs a name")
 // The same agent in the same place is recorded once and counted.
 func Sight(ctx context.Context, db *store.DB, actor string, sightings ...Sighting) ([]Discovery, error) {
 	out := make([]Discovery, len(sightings))
-	return out, db.Tx(ctx, func(tx *store.Tx) error {
+	return out, db.Change(ctx, func(tx *store.Tx) error {
 		for i, s := range sightings {
 			if s.Name = strings.TrimSpace(s.Name); s.Name == "" {
 				return ErrSighting
@@ -111,7 +111,7 @@ func Discoveries(ctx context.Context, q store.Queryer, status string) ([]Discove
 // Resolve closes a discovery. When it turned out to be a registered agent, what
 // was recorded about it so far moves to that agent.
 func Resolve(ctx context.Context, db *store.DB, actor, id, status, agentID string) error {
-	return db.Tx(ctx, func(tx *store.Tx) error {
+	return db.Change(ctx, func(tx *store.Tx) error {
 		d, err := store.Get[Discovery](ctx, tx, `SELECT `+store.Columns[Discovery]()+` FROM discoveries WHERE id = ?`, id)
 		if err != nil {
 			return err
