@@ -39,6 +39,8 @@ type call struct {
 	session *session.Session
 	trace   trace.Context
 	digest  string // of the arguments, for the audit log
+	// approval is the one that allows this call, if it needs one.
+	approval string
 }
 
 // result is what a tool call returns.
@@ -285,6 +287,7 @@ func (c *call) ask(ctx context.Context, t *control.Tool, args jsontext.Value, d 
 	page := c.Config.Admin.PublicURL + "/approvals/" + got.ID
 	switch {
 	case got.Status == approval.Approved:
+		c.approval = got.ID
 		return nil, nil
 	case got.Status == approval.Rejected:
 		return problem("%s has rejected this call.%s Do not try it again.", strings.TrimPrefix(got.DecidedBy, "user:"), note(got.Note)), nil
@@ -308,6 +311,9 @@ func (c *call) event(kind, tool, decision string, detail map[string]any) audit.E
 	detail["arguments"], detail["key"] = c.digest, c.caller.KeyID
 	if c.caller.OnBehalfOf != "" {
 		detail["on_behalf_of"] = c.caller.OnBehalfOf
+	}
+	if c.approval != "" {
+		detail["approval"] = c.approval
 	}
 	return audit.Event{Kind: kind, Actor: "agent:" + c.agent.ID, AgentID: c.agent.ID, SessionID: c.session.ID, Resource: "tool:" + tool, Decision: decision, Detail: detail}
 }
@@ -341,9 +347,14 @@ func (c *call) forward(ctx context.Context, t *control.Tool, args jsontext.Value
 	defer cancel()
 	spanID := trace.NewSpanID()
 	received, err := c.Tools.Call(timed, c.agent.ID, t.Server, t.Name, args, map[string]any{"traceparent": c.trace.Header(spanID)})
+	unmade := errors.Is(err, tools.ErrUnreachable)
 	var out *result
 	var signs []string
 	failure, doubt := "", ""
+	if err != nil {
+		failure = err.Error()
+		c.Log.Warn("a tool call failed", "tool", t.Public, "error", err)
+	}
 	if t.Effect != policy.Read {
 		doubt = " It may have taken effect, so check that before you try again."
 	}
@@ -356,18 +367,15 @@ func (c *call) forward(ctx context.Context, t *control.Tool, args jsontext.Value
 	case ctx.Err() != nil:
 		failure = "the call was ended: " + context.Cause(ctx).Error()
 		out = problem("The gateway ended the call.%s %v", doubt, context.Cause(ctx))
-	case errors.Is(err, tools.ErrUnreachable):
-		failure = err.Error()
+	case unmade && c.approval != "":
+		out = problem("The tool server cannot be reached, so the call was not made. Try again later. The approval stays valid.")
+	case unmade:
 		out = problem("The tool server cannot be reached, so the call was not made. Try again later.")
 	case errors.Is(err, context.DeadlineExceeded):
 		failure = "the tool server did not answer in time"
 		out = problem("The tool did not answer within %s.%s", maxDuration, doubt)
 	default:
-		failure = err.Error()
 		out = problem("The tool server did not complete the call.%s", doubt)
-	}
-	if err != nil {
-		c.Log.Warn("a tool call failed", "tool", t.Public, "error", err)
 	}
 	attributes := map[string]any{"effect": t.Effect}
 	if len(signs) > 0 {
@@ -385,6 +393,11 @@ func (c *call) forward(ctx context.Context, t *control.Tool, args jsontext.Value
 	err = c.DB.Tx(after, func(tx *store.Tx) error {
 		if err := session.Observe(after, tx, c.session, t.OpenWorld || len(signs) > 0, t.Sensitive, span); err != nil {
 			return err
+		}
+		if unmade && c.approval != "" {
+			if err := approval.GiveBack(after, tx, c.approval); err != nil {
+				return err
+			}
 		}
 		return audit.Write(after, tx, c.event("tool.result", t.Public, status, map[string]any{"duration_ms": span.DurationMS, "error": failure, "injection_signs": signs}))
 	})

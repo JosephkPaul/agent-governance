@@ -105,6 +105,12 @@ func Obtain(ctx context.Context, db *store.DB, want Request) (Request, error) {
 	return r, err
 }
 
+// GiveBack makes an approval valid again whose call could not be made.
+func GiveBack(ctx context.Context, tx *store.Tx, id string) error {
+	_, err := tx.Exec(ctx, `UPDATE approvals SET status = ? WHERE id = ? AND status = ?`, Approved, id, Used)
+	return err
+}
+
 func find(ctx context.Context, q store.Queryer, want Request) (Request, error) {
 	return store.Get[Request](ctx, q, `SELECT `+store.Columns[Request]()+` FROM approvals
 		WHERE agent_id = ? AND subject = ? AND digest = ? AND status IN ('pending', 'approved', 'rejected') AND expires_at > ?

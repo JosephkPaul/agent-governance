@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -274,6 +275,42 @@ func TestApproval(t *testing.T) {
 	if got := p.shop.seen(); len(got) != 1 {
 		t.Errorf("the server saw %q", got)
 	}
+}
+
+func TestApprovalOfACallThatWasNotMade(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		p := newPlatform(t, db)
+		s := p.client("/mcp", p.key)
+		refund := map[string]any{"id": "A-1", "amount": 900}
+		p.call(s, "shop__refund_order", refund)
+		open, err := approval.List(t.Context(), db, approval.Pending, 10)
+		p.Check(err)
+		_, err = approval.Decide(t.Context(), db, "user:ann", open[0].ID, true, "")
+		p.Check(err)
+		p.shop.CloseClientConnections()
+		p.shop.Close()
+		for range 2 {
+			if res := p.call(s, "shop__refund_order", refund); !strings.HasSuffix(textOf(res), "the call was not made. Try again later. The approval stays valid.") {
+				t.Errorf("got %s", textOf(res))
+			}
+		}
+		listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", p.shop.Listener.Addr().String())
+		p.Check(err)
+		again := &httptest.Server{Listener: listener, Config: &http.Server{Handler: p.shop.Config.Handler}} //nolint:gosec // a test
+		again.Start()
+		t.Cleanup(again.Close)
+		if res := p.call(s, "shop__refund_order", refund); textOf(res) != "refunded 900" {
+			t.Errorf("got %s", textOf(res))
+		}
+		if res := p.call(s, "shop__refund_order", refund); !res.IsError || len(p.shop.seen()) != 1 {
+			t.Errorf("the approval holds for one call, got %s", textOf(res))
+		}
+		for _, e := range p.Events("tool.call") {
+			if !strings.Contains(e.Record, open[0].ID) {
+				t.Errorf("the log must name the approval that allowed a call, got %s", e.Record)
+			}
+		}
+	})
 }
 
 func TestApprovalWhileTheCallWaits(t *testing.T) {
