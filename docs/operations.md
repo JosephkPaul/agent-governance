@@ -8,8 +8,8 @@ The platform is one program with two addresses:
 
 | Address | For | Default |
 |---|---|---|
-| Gateway | agents: `/v1/*`, `/mcp`, `/oauth/token` | `127.0.0.1:8080` |
-| Admin | people and pipelines: the dashboard, `/api/v1/*`, `/metrics` | `127.0.0.1:8081` |
+| Gateway | agents: `/v1/*`, `/mcp`, `/oauth/token` | `localhost:8080` |
+| Admin | people and pipelines: the dashboard, `/api/v1/*`, `/metrics` | `localhost:8081` |
 
 Keep them apart in your network. Agents need the first address only.
 
@@ -86,7 +86,7 @@ These variables override the file, which is practical for containers:
 Keys of model and tool servers are named in the file (`api_key_env`, `token_env`) and read from these variables.
 
 > [!NOTE]
-> The addresses matter. Browsers get a cookie that only works on the dashboard's `public_url`, and MCP clients learn from the gateway's `public_url` where to sign in.
+> The addresses matter. Browsers get a cookie that only works on the dashboard's `public_url`, and MCP clients learn from the gateway's `public_url` where to sign in. Without these settings, the platform uses `localhost` or the address in `listen`.
 
 ## Backup
 

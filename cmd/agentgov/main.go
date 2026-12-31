@@ -43,12 +43,24 @@ func commands() []command {
 }
 
 func main() {
+	args := os.Args[1:]
+	clicked := len(args) == 0 && ownsWindow()
+	if clicked {
+		args = []string{"demo"}
+		if _, err := os.Stat(configFile()); err == nil {
+			args = []string{"serve"}
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	context.AfterFunc(ctx, stop) // a second signal ends the program at once
-	err := run(ctx, os.Args[1:])
+	err := run(ctx, args)
 	stop()
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "agentgov:", err)
+		if clicked { // the window would close before anybody has read this
+			fmt.Fprint(os.Stderr, "\nPress Enter to close this window.")
+			_, _ = fmt.Scanln()
+		}
 		os.Exit(1)
 	}
 }
@@ -89,9 +101,13 @@ func parse(fs *flag.FlagSet, args []string, usage string, count int) error {
 	return nil
 }
 
+func configFile() string {
+	return cmp.Or(os.Getenv("AGENTGOV_CONFIG"), "agentgov.yaml")
+}
+
 // configFlag adds the flag for the configuration file.
 func configFlag(fs *flag.FlagSet) *string {
-	return fs.String("config", cmp.Or(os.Getenv("AGENTGOV_CONFIG"), "agentgov.yaml"), "configuration `file`; it may be missing")
+	return fs.String("config", configFile(), "configuration `file`; it may be missing")
 }
 
 // newLogger writes text to a terminal and JSON to everything else.

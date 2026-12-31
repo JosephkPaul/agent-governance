@@ -142,7 +142,7 @@ func (w *world) work(ctx context.Context, j *job, difficulty float64) error {
 	name := fmt.Sprintf("%s-%d-%d", slugOf(j.agent), n, time.Now().Unix())
 	conversation := []message{{Role: "system", Content: "You are the agent " + j.agent + ". Work step by step and use the tools you have."}, {Role: "user", Content: first}}
 	offered := j.offer()
-	for range 12 {
+	for range 16 {
 		request := map[string]any{"model": "auto", "messages": conversation}
 		if len(offered) > 0 {
 			request["tools"] = offered

@@ -21,7 +21,7 @@ The demo runs the complete platform with an invented organisation and live traff
 docker run --rm -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 ghcr.io/josephkpaul/agent-governance demo
 ```
 
-Or download the program for Windows, macOS, or Linux from the [releases](https://github.com/JosephkPaul/agent-governance/releases) and run `agentgov demo`. To use it with your own agents and models, follow [Getting started](docs/getting-started.md). It takes about ten minutes with [Ollama](https://ollama.com).
+Or download the program for Windows, macOS, or Linux from the [releases](https://github.com/JosephkPaul/agent-governance/releases) and run `./agentgov demo`. On Windows, a double click is enough. To use it with your own agents and models, follow [Getting started](docs/getting-started.md). It takes about ten minutes with [Ollama](https://ollama.com).
 
 ## What it does
 

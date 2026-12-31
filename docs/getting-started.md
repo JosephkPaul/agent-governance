@@ -10,7 +10,7 @@ The demo runs the complete platform with an invented organisation: nine agents, 
 docker run --rm -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 ghcr.io/josephkpaul/agent-governance demo
 ```
 
-It prints an address and a password. Without Docker, run `agentgov demo` with the program from the next step.
+It prints an address and a password. Without Docker, run `./agentgov demo` with the program from the next step.
 
 Six things to look at:
 
@@ -30,12 +30,17 @@ docker compose up -d
 docker compose logs agentgov
 ```
 
-**As a program.** Download the archive for your system from the [releases](https://github.com/JosephkPaul/agent-governance/releases) and unpack it. It is one file for Windows, macOS, and Linux, and needs nothing else.
+**As a program.** Download the archive for your system from the [releases](https://github.com/JosephkPaul/agent-governance/releases) and unpack it. The program is one file and needs nothing else. Open a terminal in its folder (on Windows, PowerShell):
 
 ```sh
-agentgov init      # writes agentgov.yaml with every setting explained
-agentgov serve
+./agentgov init      # writes agentgov.yaml with every setting explained
+./agentgov serve
 ```
+
+On Windows, a double click works too: it starts the platform if there is an `agentgov.yaml` beside the program, and the demo if not.
+
+> [!NOTE]
+> The program is not signed, so your system may refuse it after a download with the browser. On Windows, choose *More info* and *Run anyway*. On macOS, run `xattr -d com.apple.quarantine agentgov` once. To make sure that an archive comes from this repository, use the command in [SECURITY.md](../SECURITY.md).
 
 **From source.** With Go 1.27 and Node 24 or newer: `make build` creates `bin/agentgov`.
 

@@ -20,17 +20,16 @@ const drain = 25 * time.Second
 
 // Run serves agents and people until the context ends.
 func (a *App) Run(ctx context.Context) error {
-	var listen net.ListenConfig
-	agents, err := listen.Listen(ctx, "tcp", a.Config.Gateway.Listen)
+	agents, err := listen(ctx, a.Config.Gateway.Listen)
 	if err != nil {
-		return fmt.Errorf("the gateway cannot listen: %w", err)
+		return fmt.Errorf("the gateway cannot listen: %w. If the platform is not running already, choose another address with gateway.listen or AGENTGOV_GATEWAY_LISTEN", err)
 	}
-	defer func() { _ = agents.Close() }()
-	people, err := listen.Listen(ctx, "tcp", a.Config.Admin.Listen)
+	defer closeAll(agents)
+	people, err := listen(ctx, a.Config.Admin.Listen)
 	if err != nil {
-		return fmt.Errorf("the dashboard cannot listen: %w", err)
+		return fmt.Errorf("the dashboard cannot listen: %w. If the platform is not running already, choose another address with admin.listen or AGENTGOV_ADMIN_LISTEN", err)
 	}
-	defer func() { _ = people.Close() }()
+	defer closeAll(people)
 	if err := a.welcome(ctx); err != nil {
 		return err
 	}
@@ -47,26 +46,28 @@ func (a *App) Run(ctx context.Context) error {
 		wg.Go(func() { a.work(background, j) })
 	}
 	servers := []struct {
-		http *http.Server
-		ln   net.Listener
-		tls  config.TLS
+		http      *http.Server
+		listeners []net.Listener
+		tls       config.TLS
 	}{
 		{newServer(a.agents), agents, a.Config.Gateway.TLS},
 		{newServer(a.people), people, a.Config.Admin.TLS},
 	}
-	failed := make(chan error, len(servers))
+	failed := make(chan error, len(agents)+len(people))
 	for _, s := range servers {
-		wg.Go(func() {
-			var err error
-			if s.tls.Cert != "" {
-				err = s.http.ServeTLS(s.ln, s.tls.Cert, s.tls.Key)
-			} else {
-				err = s.http.Serve(s.ln)
-			}
-			if !errors.Is(err, http.ErrServerClosed) {
-				failed <- err
-			}
-		})
+		for _, ln := range s.listeners {
+			wg.Go(func() {
+				var err error
+				if s.tls.Cert != "" {
+					err = s.http.ServeTLS(ln, s.tls.Cert, s.tls.Key)
+				} else {
+					err = s.http.Serve(ln)
+				}
+				if !errors.Is(err, http.ErrServerClosed) {
+					failed <- err
+				}
+			})
+		}
 	}
 	a.Log.Info("the platform is running", "agents", a.Config.Gateway.PublicURL, "dashboard", a.Config.Admin.PublicURL)
 
@@ -90,6 +91,37 @@ func (a *App) Run(ctx context.Context) error {
 	cancel()
 	wg.Wait()
 	return err
+}
+
+// listen opens an address. The name localhost stands for IPv4 and for IPv6.
+// With only one of them, a client that tries the other one first waits up to
+// two seconds on Windows, or reaches another program.
+func listen(ctx context.Context, address string) ([]net.Listener, error) {
+	var lc net.ListenConfig
+	addresses := []string{address}
+	if host, port, _ := net.SplitHostPort(address); host == "localhost" {
+		addresses = []string{"127.0.0.1:" + port}
+		if probe, err := lc.Listen(ctx, "tcp6", "[::1]:0"); err == nil { // IPv6 can be switched off
+			_ = probe.Close()
+			addresses = append(addresses, "[::1]:"+port)
+		}
+	}
+	var out []net.Listener
+	for _, a := range addresses {
+		ln, err := lc.Listen(ctx, "tcp", a)
+		if err != nil {
+			closeAll(out)
+			return nil, err
+		}
+		out = append(out, ln)
+	}
+	return out, nil
+}
+
+func closeAll(listeners []net.Listener) {
+	for _, ln := range listeners {
+		_ = ln.Close()
+	}
 }
 
 // newServer returns a server without limits for whole requests, because the

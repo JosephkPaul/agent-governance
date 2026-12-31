@@ -61,6 +61,7 @@ func Open(ctx context.Context, cfg config.Config, dir, version, password string,
 	if err != nil {
 		return nil, nil, err
 	}
+	w.gateway = config.LocalURL(cfg.Gateway.Listen, cfg.Gateway.TLS)
 	yes := true
 	cfg.Database, cfg.KeyFile = "sqlite:"+filepath.Join(dir, "demo.db"), filepath.Join(dir, "master.key")
 	cfg.Catalog.Interval = 0

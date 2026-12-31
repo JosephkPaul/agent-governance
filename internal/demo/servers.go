@@ -24,14 +24,15 @@ import (
 // world is everything around the platform: the servers it connects to and the
 // agents that use it.
 type world struct {
-	app    *app.App
-	url    string
-	http   *http.Server
-	slugs  map[string]string // agent IDs by name
-	keys   map[string]string // agent keys by name
-	runs   sync.Map          // what a model should do, by the first message of a session
-	broken sync.Map          // numbers of the pull requests whose tests fail
-	third  *mcp.Server       // the tool server that turns malicious
+	app     *app.App
+	gateway string // where the agents reach the platform
+	url     string
+	http    *http.Server
+	slugs   map[string]string // agent IDs by name
+	keys    map[string]string // agent keys by name
+	runs    sync.Map          // what a model should do, by the first message of a session
+	broken  sync.Map          // numbers of the pull requests whose tests fail
+	third   *mcp.Server       // the tool server that turns malicious
 }
 
 func newWorld(ctx context.Context) (*world, error) {
@@ -273,7 +274,7 @@ func (w *world) tool(ctx context.Context, agent, session string, call toolCall) 
 // await returns when the platform answers, or when the context ends.
 func (w *world) await(ctx context.Context) {
 	for ctx.Err() == nil {
-		r, err := http.NewRequestWithContext(ctx, http.MethodGet, w.app.Config.Gateway.PublicURL+"/readyz", http.NoBody)
+		r, err := http.NewRequestWithContext(ctx, http.MethodGet, w.gateway+"/readyz", http.NoBody)
 		if err != nil {
 			return
 		}
@@ -286,7 +287,7 @@ func (w *world) await(ctx context.Context) {
 }
 
 func (w *world) post(ctx context.Context, path, agent, session string, body []byte) ([]byte, error) {
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, w.app.Config.Gateway.PublicURL+path, strings.NewReader(string(body)))
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, w.gateway+path, strings.NewReader(string(body)))
 	if err != nil {
 		return nil, err
 	}

@@ -3,7 +3,6 @@ package demo
 import (
 	"context"
 	"log/slog"
-	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -12,33 +11,28 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/approval"
 	"github.com/JosephkPaul/agent-governance/internal/audit"
 	"github.com/JosephkPaul/agent-governance/internal/config"
+	"github.com/JosephkPaul/agent-governance/internal/freeport"
 	"github.com/JosephkPaul/agent-governance/internal/session"
 	"github.com/JosephkPaul/agent-governance/internal/sprawl"
 )
-
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
-}
 
 // TestDemo checks that the demo shows what it is meant to show and that its
 // agents get their work done through the gateway.
 func TestDemo(t *testing.T) {
 	cfg := config.Default()
-	cfg.Gateway.Listen, cfg.Admin.Listen = freeAddress(t), freeAddress(t)
+	cfg.Gateway.Listen, cfg.Admin.Listen = freeport.Address(t), freeport.Address(t)
 	cfg.Gateway.PublicURL, cfg.Admin.PublicURL = "http://"+cfg.Gateway.Listen, "http://"+cfg.Admin.Listen
+	cfg.Routing.Explore, cfg.Routing.TrialShare = 0, 0 // chance could begin with the best model, which never gets stuck
 	ctx, cancel := context.WithCancel(t.Context())
 	a, w, err := Open(ctx, cfg, t.TempDir(), "test", "a password for the demo", nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- a.Run(ctx) }()
+	go func() {
+		done <- a.Run(ctx)
+		cancel() // nothing below may wait for a platform that has failed
+	}()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {

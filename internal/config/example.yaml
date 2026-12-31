@@ -8,7 +8,7 @@
 backends:
   - name: ollama
     kind: ollama                       # ollama, or openai for vLLM, SGLang, llama.cpp, LM Studio, and hosted providers
-    url: http://localhost:11434
+    url: http://127.0.0.1:11434
   # - name: gpu-cluster
   #   kind: openai
   #   url: https://vllm.internal.example/v1
@@ -34,8 +34,8 @@ mcp_servers: []
 
 # The address that agents use.
 #gateway:
-  #listen: 127.0.0.1:8080
-  #public_url: http://localhost:8080
+  #listen: localhost:8080              # :8080 also answers other machines
+  #public_url: http://localhost:8080   # how agents reach it, if not with the address above
   #max_body_mb: 20
   #allowed_origins: []                 # web pages that may call the gateway, such as https://app.example
   #otlp_export: ""                     # send traces on, such as http://otel-collector:4318/v1/traces
@@ -43,7 +43,7 @@ mcp_servers: []
 
 # The address of the dashboard and the admin API.
 #admin:
-  #listen: 127.0.0.1:8081
+  #listen: localhost:8081
   #public_url: http://localhost:8081
   #trusted_proxies: []                 # networks of proxies in front, such as 10.0.0.0/8, so that the client's address is known
   #tls: {cert_file: "", key_file: ""}

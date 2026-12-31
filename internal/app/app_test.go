@@ -20,19 +20,9 @@ import (
 
 	"github.com/JosephkPaul/agent-governance/internal/api"
 	"github.com/JosephkPaul/agent-governance/internal/config"
+	"github.com/JosephkPaul/agent-governance/internal/freeport"
 	"github.com/JosephkPaul/agent-governance/internal/store"
 )
-
-// freeAddress returns an address that nothing listens on.
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
-}
 
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
@@ -40,7 +30,7 @@ func testConfig(t *testing.T) config.Config {
 	cfg := config.Default()
 	cfg.Database, cfg.KeyFile = "sqlite:"+filepath.Join(dir, "test.db"), filepath.Join(dir, "master.key")
 	cfg.Catalog.Interval = 0
-	cfg.Gateway.Listen, cfg.Admin.Listen = freeAddress(t), freeAddress(t)
+	cfg.Gateway.Listen, cfg.Admin.Listen = freeport.Address(t), freeport.Address(t)
 	cfg.Gateway.PublicURL, cfg.Admin.PublicURL = "http://"+cfg.Gateway.Listen, "http://"+cfg.Admin.Listen
 	return cfg
 }
@@ -195,6 +185,38 @@ func TestPlatformFromFirstStartToEmergencyStop(t *testing.T) {
 	defer func() { _ = res.Body.Close() }()
 	if body, _ := io.ReadAll(res.Body); !strings.Contains(string(body), `"calls":2`) {
 		t.Fatalf("the overview does not show both calls: %s", body)
+	}
+}
+
+// TestLocalhost checks that programs reach the platform however they translate
+// the name, and that another program on one of the addresses is noticed.
+func TestLocalhost(t *testing.T) {
+	cfg := testConfig(t)
+	_, port, _ := net.SplitHostPort(cfg.Gateway.Listen)
+	cfg.Gateway.Listen = "localhost:" + port
+	other, err := net.Listen("tcp6", "[::1]:"+port)
+	if err != nil {
+		t.Skip("this machine has no IPv6")
+	}
+	a, err := Open(t.Context(), cfg, "test", nil, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "AGENTGOV_GATEWAY_LISTEN") {
+		t.Errorf("the platform shared its address with another program: %v", err)
+	}
+	a.Close()
+	_ = other.Close()
+
+	_, stop := start(t, cfg)
+	defer stop()
+	for _, host := range []string{"127.0.0.1", "[::1]"} {
+		res, err := http.Get("http://" + host + ":" + port + "/healthz")
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		_ = res.Body.Close()
 	}
 }
 

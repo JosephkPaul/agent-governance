@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/JosephkPaul/agent-governance/internal/freeport"
 )
 
 // TestMain lets the test binary stand in for the program.
@@ -83,16 +85,6 @@ func contains(t *testing.T, got string, want ...string) {
 	}
 }
 
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
-}
-
 func TestCommandsWithoutPlatform(t *testing.T) {
 	p := &program{t: t, dir: t.TempDir()}
 	contains(t, p.run("version"), "agentgov dev")
@@ -106,7 +98,7 @@ func TestCommandsWithoutPlatform(t *testing.T) {
 		t.Error("a command that only reads has created a database")
 	}
 
-	p.write("agentgov.yaml", fmt.Sprintf("admin: {listen: %q}\n", freeAddress(t)))
+	p.write("agentgov.yaml", fmt.Sprintf("admin: {listen: %q}\n", freeport.Address(t)))
 	contains(t, p.refuse("health"), "/readyz")
 	p.write("agentgov.yaml", "databse: x\n")
 	contains(t, p.refuse("serve"), "configuration", "databse")
@@ -127,7 +119,7 @@ func TestCatalogCommand(t *testing.T) {
 // TestCommandsWithPlatform runs a platform as a process of its own and uses
 // every command that talks to it or to its database.
 func TestCommandsWithPlatform(t *testing.T) {
-	gateway, admin := freeAddress(t), freeAddress(t)
+	gateway, admin := freeport.Address(t), freeport.Address(t)
 	p := &program{t: t, dir: t.TempDir(), env: []string{"AGENTGOV_SERVER=http://" + admin}}
 	p.write("agentgov.yaml", fmt.Sprintf("gateway: {listen: %q, public_url: http://%[1]s}\nadmin: {listen: %q, public_url: http://%[2]s}\ncatalog: {interval: 0s}\n", gateway, admin))
 

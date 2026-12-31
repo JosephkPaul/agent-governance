@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/JosephkPaul/agent-governance/internal/app"
 	"github.com/JosephkPaul/agent-governance/internal/audit"
+	"github.com/JosephkPaul/agent-governance/internal/config"
 	"github.com/JosephkPaul/agent-governance/internal/demo"
 	"github.com/JosephkPaul/agent-governance/internal/identity"
 	"github.com/JosephkPaul/agent-governance/internal/secrets"
@@ -65,18 +65,7 @@ func runHealth(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	host, port, err := net.SplitHostPort(cfg.Admin.Listen)
-	if err != nil {
-		return err
-	}
-	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
-		host = "localhost"
-	}
-	scheme := "http"
-	if cfg.Admin.TLS.Cert != "" {
-		scheme = "https"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+net.JoinHostPort(host, port)+"/readyz", http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.LocalURL(cfg.Admin.Listen, cfg.Admin.TLS)+"/readyz", http.NoBody)
 	if err != nil {
 		return err
 	}

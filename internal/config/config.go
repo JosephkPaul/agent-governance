@@ -3,11 +3,13 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -183,8 +185,8 @@ type Server struct {
 // Default returns the configuration used when nothing is set.
 func Default() Config {
 	return Config{
-		Gateway:  Gateway{Listen: "127.0.0.1:8080", PublicURL: "http://localhost:8080", MaxBodyMB: 20},
-		Admin:    Admin{Listen: "127.0.0.1:8081", PublicURL: "http://localhost:8081"},
+		Gateway:  Gateway{Listen: "localhost:8080", PublicURL: "http://localhost:8080", MaxBodyMB: 20},
+		Admin:    Admin{Listen: "localhost:8081", PublicURL: "http://localhost:8081"},
 		Database: "sqlite:./data/agentgov.db",
 		KeyFile:  "./data/master.key",
 		Catalog:  Catalog{URL: "https://models.dev/catalog.json", Interval: 6 * time.Hour},
@@ -206,6 +208,7 @@ func Default() Config {
 // configured with variables alone.
 func Load(file string) (Config, error) {
 	c := Default()
+	c.Gateway.PublicURL, c.Admin.PublicURL = "", ""
 	raw, err := os.ReadFile(file)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -231,9 +234,23 @@ func Load(file string) (Config, error) {
 			*dst = v
 		}
 	}
-	c.Gateway.PublicURL = strings.TrimRight(c.Gateway.PublicURL, "/")
-	c.Admin.PublicURL = strings.TrimRight(c.Admin.PublicURL, "/")
+	c.Gateway.PublicURL = strings.TrimRight(cmp.Or(c.Gateway.PublicURL, LocalURL(c.Gateway.Listen, c.Gateway.TLS)), "/")
+	c.Admin.PublicURL = strings.TrimRight(cmp.Or(c.Admin.PublicURL, LocalURL(c.Admin.Listen, c.Admin.TLS)), "/")
 	return c, c.validate()
+}
+
+// LocalURL returns how programs on this machine reach a listener.
+func LocalURL(listen string, tls TLS) string {
+	host, port, _ := net.SplitHostPort(listen)
+	switch host {
+	case "", "0.0.0.0", "::", "127.0.0.1", "::1":
+		host = "localhost"
+	}
+	scheme := "http"
+	if tls.Cert != "" {
+		scheme = "https"
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
@@ -256,6 +273,10 @@ func (c *Config) validate() error {
 	share("routing.trial_share", c.Routing.TrialShare)
 	share("routing.quality_floor", c.Routing.QualityFloor)
 	check(c.Gateway.MaxBodyMB > 0, "gateway.max_body_mb must be positive")
+	for name, address := range map[string]string{"gateway.listen": c.Gateway.Listen, "admin.listen": c.Admin.Listen} {
+		_, _, err := net.SplitHostPort(address)
+		check(err == nil, "%s must be a host and a port, such as localhost:8080", name)
+	}
 	for name, t := range map[string]TLS{"gateway.tls": c.Gateway.TLS, "admin.tls": c.Admin.TLS} {
 		check((t.Cert == "") == (t.Key == ""), "%s needs both cert_file and key_file", name)
 	}
