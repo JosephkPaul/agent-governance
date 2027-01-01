@@ -11,12 +11,9 @@ permissions:
   contents: read
 
 jobs:
-  checks:
-    uses: ./.github/workflows/ci.yml
-
-  programs:
+  version:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -33,18 +30,15 @@ jobs:
             fail "Version $version exists already. Give the changes since then a number in CHANGELOG.md first."
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: {node-version: 26}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with: {go-version-file: go.mod, cache: false}
-      - run: make release VERSION="v$VERSION"
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: programs, path: dist, retention-days: 1, if-no-files-found: error}
+
+  checks: # and the programs
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: v${{ needs.version.outputs.version }}
 
   image:
-    needs: [checks, programs]
+    needs: [version, checks]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -64,8 +58,8 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}},value=${{ needs.programs.outputs.version }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.programs.outputs.version }}
+            type=semver,pattern={{version}},value=${{ needs.version.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.version.outputs.version }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -73,12 +67,12 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=v${{ needs.programs.outputs.version }}
+          build-args: VERSION=v${{ needs.version.outputs.version }}
           provenance: mode=max
           sbom: true
 
   release:
-    needs: [programs, image]
+    needs: [version, image]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -97,5 +91,5 @@ jobs:
           awk -v version="$VERSION" '/^## /{wanted = $2 == version; next} wanted' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           gh release create "v$VERSION" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md" dist/*
         env:
-          VERSION: ${{ needs.programs.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
