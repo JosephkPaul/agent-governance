@@ -766,14 +766,14 @@ func TestServerThatLacksAnAbility(t *testing.T) {
 		return errors.Join(err, store.Bump(t.Context(), tx))
 	}))
 	p.Refresh()
-	if _, body := p.chat(400, picture); !strings.Contains(body, "cannot read images") {
+	if _, body := p.chat(400, picture); !strings.Contains(body, "cannot read images on the server that runs it") {
 		t.Errorf("got %s", body)
 	}
-	if _, body := p.chat(400, tool); !strings.Contains(body, "cannot call tools") {
+	if _, body := p.chat(400, tool); !strings.Contains(body, "cannot call tools on the server that runs it") {
 		t.Errorf("got %s", body)
 	}
 	for path, body := range others {
-		if resp, answer := p.post(path, body); resp.StatusCode != 400 || !strings.Contains(answer, "cannot read images") {
+		if resp, answer := p.post(path, body); resp.StatusCode != 400 || !strings.Contains(answer, "cannot read images on the server that runs it") {
 			t.Errorf("%s: got %d %s", path, resp.StatusCode, answer)
 		}
 	}

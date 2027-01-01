@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -15,11 +16,12 @@ import (
 )
 
 // runCatalog converts a models.dev catalogue to the file that is embedded in
-// the binary. A scheduled workflow uses it to propose updates.
+// the binary. Models that the file already lists stay in it. A scheduled
+// workflow uses this to keep the list current.
 func runCatalog(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("catalog", flag.ContinueOnError)
 	from := fs.String("from", config.Default().Catalog.URL, "URL or file to read")
-	out := fs.String("out", "internal/catalog/seed.json", "file to write")
+	out := fs.String("out", "internal/catalog/seed.json", "file to update")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -31,6 +33,15 @@ func runCatalog(ctx context.Context, args []string) error {
 		cards, err = catalog.Fetch(ctx, &http.Client{Timeout: 2 * time.Minute}, *from)
 	}
 	if err != nil {
+		return err
+	}
+	if raw, err = os.ReadFile(*out); err == nil {
+		var old []catalog.Card
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return fmt.Errorf("%s is not a catalogue: %w", *out, err)
+		}
+		cards = catalog.Merge(old, cards)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	// One model per line keeps diffs readable.

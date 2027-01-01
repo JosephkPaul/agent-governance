@@ -5,6 +5,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 ## Unreleased
 
 - A tool call is no longer logged as an error when its agent has gone away
+- A model whose provider states no price counts as expensive in the routing. Before, it looked free and won every tie
+- The weekly update of the built-in model list keeps models that models.dev no longer lists, as a running platform already did
+- When only the copy on a server lacks an ability, such as reading images, the message to the agent says so
 
 ## 0.1.0 (2027-01-01)
 

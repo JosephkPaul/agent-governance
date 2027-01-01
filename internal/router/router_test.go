@@ -102,6 +102,14 @@ func TestChooseWeighsQualityAndCost(t *testing.T) {
 			t.Errorf("%s: got %s (%s, p=%v)", name, got.Candidate.ModelID, got.Reason, got.Propensity)
 		}
 	}
+	// Nobody knows what this one costs, which must not make it look free.
+	secret := candidate("secret", 0.81, 0)
+	secret.Unpriced = true
+	for _, mode := range []string{"", PreferCost} {
+		if got := r.Choose(Query{Task: CodeEdit, Mode: mode, Tokens: load}, []Candidate{secret, cheap}); got.Candidate.ModelID != "cheap" {
+			t.Errorf("mode %q: an unknown price must count as expensive, got %s", mode, got.Candidate.ModelID)
+		}
+	}
 	// A near-equal model keeps the session it already knows.
 	rival := candidate("rival", 0.80, 0.19)
 	if got := r.Choose(Query{Task: CodeEdit, Incumbent: "cheap", Tokens: load}, []Candidate{rival, cheap}); got.Candidate.ModelID != "cheap" {

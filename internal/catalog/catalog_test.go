@@ -29,6 +29,8 @@ func TestMatchFindsServerNames(t *testing.T) {
 	for name, want := range map[string]string{
 		"gemma4:e4b-it-qat":                   "google/gemma-4-e4b-it",
 		"bge-m3:latest":                       "baai/bge-m3",
+		"nomic-embed-text:v1.5":               "nomic-ai/nomic-embed-text-v1.5",
+		"qwen3-embedding:0.6b":                "alibaba/qwen3-embedding-0.6b",
 		"gpt-oss:20b":                         "openai/gpt-oss-20b",
 		"openai/gpt-oss-120b":                 "openai/gpt-oss-120b",
 		"qwen3:8b-q4_K_M":                     "alibaba/qwen3-8b",

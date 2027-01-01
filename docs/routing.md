@@ -43,7 +43,7 @@ Every answer says what happened, in the headers `X-Agentgov-Model`, `X-Agentgov-
 - *Published results.* The catalogue holds benchmark scores of open models. Every model publishes a different set of benchmarks, so the scores cannot be compared directly. The platform separates how hard each benchmark is from how able each model is, and groups benchmarks by the skill they measure: coding, agentic work, reasoning, and general knowledge. Models without results get a cautious guess from their release date and price, and very small models a lower one.
 - *Your own results.* Every [reported outcome](#report-outcomes) counts for the model that finished the session. If that model had to take over from one that was stuck, the task counts as a failure of the first model instead. Solving a hard task counts more than solving an easy one, and failing at an easy one counts more than failing at a hard one, so a model does not look good just because it gets the easy work. Published results are worth 20 outcomes and a guess is worth 5, so your own evidence soon decides. Old outcomes fade: after about 230 newer ones, an outcome counts half.
 
-**4. What it costs.** The expected cost of the whole session is compared on a logarithmic scale: ten times the price of the cheapest candidate costs 0.15 of utility at the default weight, and a hundred times costs 0.3. When a budget gets close to its limit, price counts more. Waiting time counts a little, and so does a model that its server has to load first.
+**4. What it costs.** The expected cost of the whole session is compared on a logarithmic scale: ten times the price of the cheapest candidate costs 0.15 of utility at the default weight, and a hundred times costs 0.3. When a budget gets close to its limit, price counts more. Waiting time counts a little, and so does a model that its server has to load first. A model on your own servers without a price is free. When nobody knows what a provider charges, the model counts as expensive, and budgets in dollars do not notice its use, until you state `price_in` and `price_out` in the [configuration](operations.md#configuration).
 
 **5. The best value wins.** Among models within 0.02 of the best, the cheapest one is taken. One in twenty new sessions tries another approved model that has a real chance of being best. One in twenty sessions of low-risk agents, and of medium-risk agents outside production, goes to a model on trial. High-risk agents never take part in either.
 
@@ -134,7 +134,7 @@ The dashboard shows how much each measure saved, valued at the price that the to
 
 ## New models
 
-The catalogue of open models comes from [models.dev](https://models.dev) (MIT licence). A running platform refreshes it every six hours. The copy inside the program, which is used without internet access, is refreshed every week by [a workflow](../.github/workflows/catalogue.yml).
+The catalogue of open models comes from [models.dev](https://models.dev) (MIT licence). A running platform refreshes it every six hours. The copy inside the program, which is used without internet access, is refreshed every week by [a workflow](../.github/workflows/catalogue.yml). Models that models.dev no longer lists stay in both.
 
 - A model with an open source licence is offered for approval. Licences that restrict use are labelled, and the default rules refuse them.
 - When a newer model of the same family has better expected results, the page *Models* suggests the upgrade.

@@ -49,6 +49,12 @@ func (d *Deployment) ReadsImages() bool {
 // is too long without saying so.
 func (d *Deployment) CutsPrompts() bool { return d.Backend.Kind == backend.Ollama }
 
+// Unpriced reports whether a provider runs the model and nobody has said what
+// it charges. A model without a price on own hardware is free.
+func (d *Deployment) Unpriced() bool {
+	return !d.Backend.SelfHosted && d.PriceSource == backend.PriceNone
+}
+
 // Policy returns the attributes that rules can test.
 func (d *Deployment) Policy() policy.Model {
 	return policy.Model{

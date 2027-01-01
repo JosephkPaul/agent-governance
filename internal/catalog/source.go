@@ -149,6 +149,15 @@ func Parse(raw []byte) ([]Card, error) {
 	return slices.CompactFunc(cards, func(a, b Card) bool { return a.ID == b.ID }), nil
 }
 
+// Merge returns the new cards and those of the old ones that are missing among
+// them. A source can stop listing a model that people still use: the public
+// file of models.dev leaves out most embedding models.
+func Merge(old, cards []Card) []Card {
+	merged := slices.Concat(cards, old)
+	slices.SortStableFunc(merged, func(a, b Card) int { return strings.Compare(a.ID, b.ID) })
+	return slices.CompactFunc(merged, func(a, b Card) bool { return a.ID == b.ID })
+}
+
 func kindOf(m sourceModel) string {
 	switch {
 	case m.Type == Embedding || slices.Contains(m.Modalities.Output, "embedding"):

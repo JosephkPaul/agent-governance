@@ -88,6 +88,15 @@ func (c *call) options(ctx context.Context, n need, excluded map[string]bool) (m
 	return nil, access.Refuse(http.StatusServiceUnavailable, codeUnavailable, "No model server is connected that can answer this kind of request.")
 }
 
+// where completes the sentence that a model lacks an ability. It may be only
+// the copy on this server that does.
+func where(here bool) string {
+	if here {
+		return " on the server that runs it"
+	}
+	return ""
+}
+
 // unusable returns why a deployment may not answer, or nil.
 func (c *call) unusable(ctx context.Context, d *control.Deployment, n need) *refusal {
 	refuse := func(rank, status int, code, format string, args ...any) *refusal {
@@ -108,9 +117,9 @@ func (c *call) unusable(ctx context.Context, d *control.Deployment, n need) *ref
 	case !c.agent.Spec.V.MayUseModel(d.ModelID):
 		return refuse(2, http.StatusForbidden, codeDenied, "The registration of this agent does not include the model %s.", d.ModelID)
 	case n.tools && !d.CallsTools():
-		return refuse(0, http.StatusBadRequest, codeInvalid, "The model %s cannot call tools.", d.ModelID)
+		return refuse(0, http.StatusBadRequest, codeInvalid, "The model %s cannot call tools%s.", d.ModelID, where(d.NoTools))
 	case n.images && !d.ReadsImages():
-		return refuse(0, http.StatusBadRequest, codeInvalid, "The model %s cannot read images.", d.ModelID)
+		return refuse(0, http.StatusBadRequest, codeInvalid, "The model %s cannot read images%s.", d.ModelID, where(d.NoImages))
 	}
 	ask := func(approved bool) policy.Decision {
 		return c.rules.Policy.UseModel(control.Subject(c.agent), d.Policy(), policy.Session{Untrusted: c.session.Untrusted, Sensitive: c.session.Sensitive}, approved)
@@ -416,7 +425,7 @@ func (c *call) reasonToMove(req *llm.Request, options map[string]*control.Deploy
 	if q.Pressure >= highPressure {
 		cheaper := slices.DeleteFunc(others, func(d *control.Deployment) bool {
 			// A session goes on for about as long as it has lasted.
-			return d != current && !router.SwitchSaves(current.Price.V, d.Price.V, float64(size), 1500, 350, float64(s.Steps))
+			return d != current && (d.Unpriced() || !router.SwitchSaves(current.Price.V, d.Price.V, float64(size), 1500, 350, float64(s.Steps)))
 		})
 		if len(cheaper) > 1 {
 			q.Mode = router.PreferCost
@@ -466,7 +475,7 @@ func (c *call) weigh(list []*control.Deployment) []router.Candidate {
 	out := make([]router.Candidate, len(list))
 	for i, d := range list {
 		out[i] = router.Candidate{
-			DeploymentID: d.ID, ModelID: d.ModelID, Trial: d.Model.Lifecycle == catalog.Trial, Price: d.Price.V, Prior: d.Prior,
+			DeploymentID: d.ID, ModelID: d.ModelID, Trial: d.Model.Lifecycle == catalog.Trial, Price: d.Price.V, Unpriced: d.Unpriced(), Prior: d.Prior,
 			Context: d.ContextWindow, Loaded: d.Loaded, Latency: c.Pool.Seconds(d.ID),
 		}
 	}

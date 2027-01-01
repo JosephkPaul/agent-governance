@@ -40,6 +40,7 @@ type Candidate struct {
 	ModelID      string
 	Trial        bool
 	Price        catalog.Price
+	Unpriced     bool // the price is unknown, which counts as expensive
 	Prior        catalog.Prior
 	Context      int64   // tokens
 	Loaded       bool    // false when the server must load the model first
@@ -68,6 +69,7 @@ type Score struct {
 	Success      float64 `json:"success"` // expected success rate on this task
 	Evidence     float64 `json:"evidence"`
 	CostUSD      float64 `json:"cost_usd"`
+	Unpriced     bool    `json:"unpriced,omitzero"`
 	Utility      float64 `json:"utility"`
 	Propensity   float64 `json:"propensity"`
 	Trial        bool    `json:"trial,omitzero"`
@@ -125,7 +127,10 @@ func (r *Router) Score(q Query, candidates []Candidate) []Score {
 		b := r.arms.Belief(q.Task, c.ModelID, c.Prior)
 		cost := Cost(c.Price, q.Tokens)
 		relative := 0.0
-		if cost > 0 {
+		switch {
+		case c.Unpriced:
+			relative = 1
+		case cost > 0:
 			relative = min(math.Log10(cost/floor)/costSpan, 1)
 		}
 		wait := min(c.Latency/targetSecs, 1)
@@ -135,7 +140,7 @@ func (r *Router) Score(q Query, candidates []Candidate) []Score {
 		success := math.Pow(b.Mean, levelOf(q.Complexity).exponent)
 		scores[i] = Score{
 			DeploymentID: c.DeploymentID, ModelID: c.ModelID, Trial: c.Trial,
-			Success: success, Evidence: b.Evidence, CostUSD: cost, variance: b.Variance,
+			Success: success, Evidence: b.Evidence, CostUSD: cost, Unpriced: c.Unpriced, variance: b.Variance,
 			Utility: success - costWeight*relative - r.cfg.LatencyWeight*wait,
 		}
 	}
@@ -216,10 +221,16 @@ func (r *Router) Choose(q Query, candidates []Candidate) Choice {
 // greedy returns the best established candidate. Among near-equals it keeps
 // the model that knows the session, and otherwise takes the cheapest.
 func (r *Router) greedy(q Query, scores []Score) (int, string) {
+	cost := func(s Score) float64 {
+		if s.Unpriced {
+			return math.Inf(1)
+		}
+		return s.CostUSD
+	}
 	cheapest := func(ok func(Score) bool) int {
 		best := -1
 		for i, s := range scores {
-			if ok(s) && (best < 0 || s.CostUSD < scores[best].CostUSD) {
+			if ok(s) && (best < 0 || cost(s) < cost(scores[best])) {
 				best = i
 			}
 		}

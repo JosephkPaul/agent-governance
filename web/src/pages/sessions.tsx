@@ -212,6 +212,7 @@ interface Candidate {
   model_id: string
   success: number
   cost_usd: number
+  unpriced?: boolean
   propensity: number
   trial?: boolean
 }
@@ -258,7 +259,7 @@ export function Decisions({ rows }: { rows: Decision[] }) {
                   columns={[
                     { head: 'Model', cell: (c) => shortModel(c.model_id) + (c.trial ? ' (trial)' : '') },
                     { head: 'Expected success', cell: (c) => percent(c.success), right: true },
-                    { head: 'Expected cost', cell: (c) => money(c.cost_usd), right: true },
+                    { head: 'Expected cost', cell: (c) => (c.unpriced ? 'unknown' : money(c.cost_usd)), right: true },
                   ]}
                 />
               </details>

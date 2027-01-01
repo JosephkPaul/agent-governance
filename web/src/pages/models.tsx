@@ -389,7 +389,8 @@ function Servers({ onChange }: { onChange: () => void }) {
                     },
                     {
                       head: 'Price in / out',
-                      cell: (d) => (d.price_source === 'none' ? 'free' : `${money(d.price.in)} / ${money(d.price.out)}`),
+                      cell: (d) =>
+                        d.price_source !== 'none' ? `${money(d.price.in)} / ${money(d.price.out)}` : b.self_hosted ? 'free' : 'unknown',
                       right: true,
                     },
                   ]}

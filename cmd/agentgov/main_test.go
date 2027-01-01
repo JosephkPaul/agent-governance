@@ -114,6 +114,19 @@ func TestCatalogCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	contains(t, string(raw), `"lab/open"`)
+
+	// A model that the source no longer lists stays, and the others are updated.
+	p.write("seed.json", `[{"id":"lab/gone","name":"Gone","license":"mit"},{"id":"lab/open","name":"Old name"}]`)
+	contains(t, p.run("catalog", "-from", "models.json", "-out", "seed.json"), "wrote 2 open-weight models")
+	if raw, err = os.ReadFile(filepath.Join(p.dir, "seed.json")); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, string(raw), `"lab/gone"`, `"name":"Open"`)
+	if strings.Contains(string(raw), "Old name") {
+		t.Errorf("the new facts must win: %s", raw)
+	}
+	p.write("seed.json", "not a list")
+	contains(t, p.refuse("catalog", "-from", "models.json", "-out", "seed.json"), "seed.json is not a catalogue")
 }
 
 // TestCommandsWithPlatform runs a platform as a process of its own and uses
