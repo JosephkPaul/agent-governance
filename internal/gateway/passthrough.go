@@ -40,15 +40,17 @@ func (c *call) passThrough(ctx context.Context, r *http.Request) error {
 		return access.Refuse(http.StatusBadRequest, codeInvalid, "Name the embedding model. Vectors of different models cannot be compared, so the gateway does not choose one.")
 	}
 	c.digest = c.Keys.Digest(body)
-	c.sent, c.messages = tokens.Count(string(env.Extra)), 1
-	size := c.Estimator.Estimate("", c.sent, 1)
+	reading := env.Reading()
+	c.sent, c.messages, c.media = countReading(reading), reading.Messages, reading.Pictures > 0
 	o := openingOfEnvelope(&env)
-	o.hint, o.size = o.hint+sessionHint(r), size
+	o.hint, o.size = o.hint+sessionHint(r), c.Estimator.Estimate("", c.sent, c.messages)
 	if err := c.begin(ctx, r, o); err != nil {
 		return err
 	}
 	c.inspect(env.Results(), nil)
-	c.guard.Text(&c.vault, string(env.Extra)) // only to notice what is in it
+	for _, text := range reading.Texts { // only to notice what is in them
+		c.guard.Text(&c.vault, text)
+	}
 	c.session.Sensitive = c.session.Sensitive || !c.vault.Empty()
 
 	header := make(http.Header)
@@ -57,7 +59,18 @@ func (c *call) passThrough(ctx context.Context, r *http.Request) error {
 			header[name] = v
 		}
 	}
-	return c.forward(ctx, &env, header, size)
+	n := need{kind: catalog.Chat}
+	switch {
+	case c.api == llm.EmbeddingsAPI:
+		n.kind = catalog.Embedding
+	case !c.bound: // no other model can take over from the one that holds the conversation
+		n.tools, n.images = reading.Tools, c.media
+	}
+	return c.forward(ctx, &env, header, n)
+}
+
+func countReading(r llm.Reading) tokens.Counts {
+	return tokens.Count(r.Texts...).Add(tokens.Pictures(r.Pictures))
 }
 
 // openingOfEnvelope reads what identifies the task of a pass-through request.
@@ -94,7 +107,7 @@ func openingOfEnvelope(env *llm.Envelope) opening {
 	return o
 }
 
-func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Header, size int64) error {
+func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Header, n need) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	watchdog := time.AfterFunc(silence, func() { cancel(&backend.Unavailable{Err: errSilent}) })
@@ -103,17 +116,17 @@ func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Heade
 	asked := env.OutputLimit()
 	var failed error
 	for range maxAttempts {
-		p, err := c.pick(ctx, excluded, size, asked)
+		p, err := c.pick(ctx, excluded, n, asked)
 		if err != nil {
 			return cmp.Or(failed, err)
 		}
 		c.target = p.target
 		env.Model = p.target.UpstreamName
 		_, output := c.room(p.target, asked)
-		if c.api == llm.EmbeddingsAPI {
+		if n.kind == catalog.Embedding {
 			output = 0
 		}
-		known := int64(0)
+		size, known := c.size(p.target), int64(0)
 		if !c.fresh() {
 			known = size * 3 / 4
 		}
@@ -154,17 +167,17 @@ func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Heade
 }
 
 // pick chooses a deployment for a pass-through request.
-func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked int64) (*plan, error) {
-	n := need{kind: catalog.Chat}
-	if c.api == llm.EmbeddingsAPI {
-		n.kind = catalog.Embedding
-	}
+func (c *call) pick(ctx context.Context, excluded map[string]bool, n need, asked int64) (*plan, error) {
 	options, err := c.options(ctx, n, excluded)
 	if err != nil {
 		return nil, err
 	}
-	s := c.session
-	if d := options[s.DeploymentID]; d != nil {
+	fits := func(d *control.Deployment) bool {
+		window, output := c.room(d, asked)
+		return n.kind != catalog.Chat || c.size(d)+output <= window
+	}
+	s, size := c.session, c.Estimator.Estimate(c.session.ModelID, c.sent, c.messages)
+	if d := options[s.DeploymentID]; d != nil && (c.bound || fits(d) || !d.CutsPrompts()) {
 		return &plan{target: d}, nil
 	}
 	if c.bound && s.DeploymentID != "" {
@@ -172,8 +185,7 @@ func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked i
 	}
 	var all, same []*control.Deployment
 	for _, d := range options {
-		window, output := c.room(d, asked)
-		if n.kind == catalog.Chat && size+output > window {
+		if !fits(d) {
 			continue
 		}
 		all = append(all, d)
@@ -185,7 +197,9 @@ func (c *call) pick(ctx context.Context, excluded map[string]bool, size, asked i
 		all = same
 	}
 	if len(all) == 0 {
-		return nil, access.Refuse(http.StatusBadRequest, codeContext, "The request has about %d tokens, which is more than any allowed model can take.", size)
+		return nil, access.Refuse(http.StatusBadRequest, codeContext,
+			"The prompt is too long. It has about %d tokens. The largest context window among the allowed models is %d tokens, and the answer needs a part of it.",
+			size, cmp.Or(roomiest(options)[0].ContextWindow, defaultWindow))
 	}
 	slices.SortFunc(all, func(a, b *control.Deployment) int { return cmp.Compare(a.ID, b.ID) })
 	choice, d := c.choose(all, c.query(expected(size, defaultOutput, true)))
@@ -318,6 +332,7 @@ func (c *call) countTokens(_ context.Context, r *http.Request) error {
 	for id := range c.want.models {
 		model = id
 	}
-	writeJSON(c.w, http.StatusOK, map[string]int64{"input_tokens": c.Estimator.Estimate(model, tokens.Count(string(env.Extra)), 1)})
+	reading := env.Reading()
+	writeJSON(c.w, http.StatusOK, map[string]int64{"input_tokens": c.Estimator.Estimate(model, countReading(reading), reading.Messages)})
 	return nil
 }

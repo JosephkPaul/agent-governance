@@ -37,10 +37,17 @@ const (
 type offer struct {
 	name      string
 	context   int64
-	embedding bool
 	loaded    bool
-	images    bool
-	noTools   bool // the server says that the model cannot call tools
+	abilities []string // in the words of Ollama, or nothing if the server does not say
+}
+
+func (o *offer) can(what string) bool { return slices.Contains(o.abilities, what) }
+
+func (o *offer) embedding() bool { return o.can("embedding") && !o.can("completion") }
+
+// lacks reports whether the server says that a chat model cannot do something.
+func (o *offer) lacks(what string) bool {
+	return len(o.abilities) > 0 && !o.embedding() && !o.can(what)
 }
 
 // probe is the result of asking one server.
@@ -107,6 +114,9 @@ func (m *Manager) ask(ctx context.Context, b *Backend) ([]offer, error) {
 			Meta          struct {
 				Context int64 `json:"n_ctx"` // llama.cpp
 			} `json:"meta"`
+			Architecture struct {
+				Inputs []string `json:"input_modalities"` // llama.cpp, OpenRouter
+			} `json:"architecture"`
 		} `json:"data"`
 	}
 	if err := m.call(ctx, askTime, b, key, http.MethodGet, "/v1/models", nil, &list); err != nil {
@@ -114,7 +124,14 @@ func (m *Manager) ask(ctx context.Context, b *Backend) ([]offer, error) {
 	}
 	offers := make([]offer, 0, len(list.Data))
 	for _, d := range list.Data {
-		offers = append(offers, offer{name: d.ID, context: max(d.MaxModelLen, d.ContextLength, d.Meta.Context), loaded: true})
+		o := offer{name: d.ID, context: max(d.MaxModelLen, d.ContextLength, d.Meta.Context), loaded: true}
+		if inputs := d.Architecture.Inputs; len(inputs) > 0 {
+			o.abilities = []string{"completion", "tools"}
+			if slices.Contains(inputs, "image") {
+				o.abilities = append(o.abilities, "vision")
+			}
+		}
+		offers = append(offers, o)
 	}
 	return offers, nil
 }
@@ -131,7 +148,7 @@ type ollamaModel struct {
 // plain reports whether the model gets the window that the server gives by
 // default. Ollama makes an exception for gpt-oss.
 func (o *ollamaModel) plain() bool {
-	return !o.embedding && o.set == 0 && !strings.Contains(o.name, "gpt-oss")
+	return !o.embedding() && o.set == 0 && !strings.Contains(o.name, "gpt-oss")
 }
 
 // askOllama reads the models of an Ollama server.
@@ -178,9 +195,7 @@ func (m *Manager) describe(ctx context.Context, b *Backend, key string, o *ollam
 	if err := m.call(ctx, askTime, b, key, http.MethodPost, "/api/show", map[string]string{"model": o.name}, &show); err != nil {
 		return err
 	}
-	can := func(what string) bool { return slices.Contains(show.Capabilities, what) }
-	o.embedding, o.images = can("embedding") && !can("completion"), can("vision")
-	o.noTools = len(show.Capabilities) > 0 && !can("tools")
+	o.abilities = show.Capabilities
 	for name, v := range show.Info {
 		if n, ok := v.(float64); ok && strings.HasSuffix(name, ".context_length") {
 			o.longest = int64(n)
@@ -376,6 +391,8 @@ func (s *synchroniser) apply(ctx context.Context, p probe) error {
 		var reference catalog.Price
 		if card != nil {
 			limit, reference = card.Context, card.Price
+			d.NoTools = card.Tools && o.lacks("tools")
+			d.NoImages = slices.Contains(card.Inputs, "image") && o.lacks("vision")
 		}
 		if limit > 0 && (d.ContextWindow == 0 || d.ContextWindow > limit) {
 			d.ContextWindow = limit
@@ -436,17 +453,17 @@ func (s *synchroniser) ensureModel(ctx context.Context, o offer, card *catalog.C
 			return id, nil
 		}
 		kind := catalog.Chat
-		if o.embedding {
+		if o.embedding() {
 			kind = catalog.Embedding
 		}
 		inputs := []string{"text"}
-		if o.images {
+		if o.can("vision") {
 			inputs = append(inputs, "image")
 		}
 		m := catalog.Model{
 			ID: id, Lifecycle: catalog.Available, Note: "Found on a model server. Set its licence to use it.",
 			Card: store.JSON[catalog.Card]{V: catalog.Card{
-				ID: id, Name: o.name, Kind: kind, Context: o.context, Inputs: inputs, Tools: !o.noTools && !o.embedding, Custom: true,
+				ID: id, Name: o.name, Kind: kind, Context: o.context, Inputs: inputs, Tools: !o.lacks("tools") && !o.embedding(), Custom: true,
 			}},
 			AddedAt: store.Now(), UpdatedAt: store.Now(),
 		}

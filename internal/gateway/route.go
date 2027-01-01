@@ -93,7 +93,6 @@ func (c *call) unusable(ctx context.Context, d *control.Deployment, n need) *ref
 	refuse := func(rank, status int, code, format string, args ...any) *refusal {
 		return &refusal{Refusal: access.Refuse(status, code, format, args...), model: d.ModelID, rank: rank}
 	}
-	card := &d.Model.Card.V
 	switch d.Model.Lifecycle {
 	case catalog.Approved, catalog.Trial:
 	case catalog.Deprecated:
@@ -108,9 +107,9 @@ func (c *call) unusable(ctx context.Context, d *control.Deployment, n need) *ref
 	switch {
 	case !c.agent.Spec.V.MayUseModel(d.ModelID):
 		return refuse(2, http.StatusForbidden, codeDenied, "The registration of this agent does not include the model %s.", d.ModelID)
-	case n.tools && !card.Tools:
+	case n.tools && !d.CallsTools():
 		return refuse(0, http.StatusBadRequest, codeInvalid, "The model %s cannot call tools.", d.ModelID)
-	case n.images && !slices.Contains(card.Inputs, "image"):
+	case n.images && !d.ReadsImages():
 		return refuse(0, http.StatusBadRequest, codeInvalid, "The model %s cannot read images.", d.ModelID)
 	}
 	ask := func(approved bool) policy.Decision {
@@ -171,7 +170,7 @@ func countMessages(messages []llm.Message) tokens.Counts {
 	var c tokens.Counts
 	for i := range messages {
 		m := &messages[i]
-		c = c.Add(tokens.Count(m.Content.Text()))
+		c = c.Add(tokens.Count(m.Content.Text())).Add(tokens.Pictures(len(m.Content.Media())))
 		for _, t := range m.ToolCalls {
 			c = c.Add(tokens.Count(t.Function.Name, t.Function.Arguments))
 		}
@@ -196,8 +195,12 @@ func countTools(list []llm.Tool) tokens.Counts {
 // free for the answer.
 func (c *call) room(d *control.Deployment, limit int64) (window, output int64) {
 	window = cmp.Or(d.ContextWindow, defaultWindow)
-	if c.tight[d.ID] {
+	switch {
+	case c.tight[d.ID]:
 		window = window * 6 / 10
+	case d.CutsPrompts():
+		// Text with many numbers can need a quarter more tokens than estimated.
+		window = window * 8 / 10
 	}
 	output = limit
 	if output <= 0 || output > window/2 {
@@ -243,52 +246,70 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 		}
 	}
 
-	candidates := move.to
-	slices.SortFunc(candidates, func(a, b *control.Deployment) int { return cmp.Compare(a.ID, b.ID) })
-	for len(candidates) > 0 {
-		choice, d := c.choose(candidates, query)
-		if stay != nil && d == current {
-			return stay, nil // the current model is still the best choice
-		}
-		p := &plan{target: d, reason: move.reason, choice: choice, since: len(req.Messages)}
-		if move.reason == newSession {
-			switch p.reason = choice.Reason; {
-			case len(excluded) > 0:
-				p.reason = router.ReasonFailover // the first choice did not answer
-			case c.want.models != nil:
-				p.reason = router.ReasonRequested
+	// moveTo plans to go on with the best of these models that can take the
+	// conversation. The plan is nil when none of them can.
+	moveTo := func(candidates []*control.Deployment, squeeze bool) *plan {
+		slices.SortFunc(candidates, func(a, b *control.Deployment) int { return cmp.Compare(a.ID, b.ID) })
+		for len(candidates) > 0 {
+			choice, d := c.choose(candidates, query)
+			if stay != nil && d == current {
+				return stay // the current model is still the best choice
 			}
-		}
-		window, output := c.room(d, req.OutputLimit())
-		measure, same := sizes.of(d.ModelID), d.ModelID == s.ModelID
-		switch {
-		case (same || st.Stuck != "") && !move.fresh && measure(viewed)+output <= window:
-			// The same model on another server, or one that stands in for the
-			// model that took over. What was hidden from that one stays hidden.
-			p.view = st.View
+			p := &plan{target: d, reason: move.reason, choice: choice, since: len(req.Messages)}
+			if move.reason == newSession {
+				switch p.reason = choice.Reason; {
+				case len(excluded) > 0:
+					p.reason = router.ReasonFailover // the first choice did not answer
+				case c.want.models != nil:
+					p.reason = router.ReasonRequested
+				}
+			}
+			window, output := c.room(d, req.OutputLimit())
+			measure, same := sizes.of(d.ModelID), d.ModelID == s.ModelID
 			if same {
 				p.since = st.Since
 			}
-			return p, nil
-		case s.DeploymentID == "" && measure(req.Messages)+output <= window:
-			return p, nil
+			switch {
+			case (same || st.Stuck != "") && !move.fresh && measure(viewed)+output <= window:
+				// The same model on another server, or one that stands in for the
+				// model that took over. What was hidden from that one stays hidden.
+				p.view = st.View
+				return p
+			case s.DeploymentID == "" && measure(req.Messages)+output <= window:
+				return p
+			}
+			target := continuity.Target{Window: window, Output: output, Size: measure, Squeeze: squeeze}
+			if view, report, err := continuity.Prepare(req.Messages, target, c.Config.Tokens.KeepRecent, move.fresh); err == nil {
+				p.view, p.report = view, &report
+				return p
+			}
+			candidates = slices.DeleteFunc(candidates, func(o *control.Deployment) bool { return o == d })
 		}
-		view, report, err := continuity.Prepare(req.Messages, continuity.Target{Window: window, Output: output, Size: measure}, c.Config.Tokens.KeepRecent, move.fresh)
-		if err == nil {
-			p.view, p.report = view, &report
-			return p, nil
-		}
-		candidates = slices.DeleteFunc(candidates, func(o *control.Deployment) bool { return o == d })
+		return nil
+	}
+	if p := moveTo(move.to, false); p != nil {
+		return p, nil
 	}
 	if stay != nil {
 		return stay, nil // no other model can take over
 	}
-	largest := int64(0)
-	for _, d := range options {
-		largest = max(largest, d.ContextWindow)
+	// The agent would get an error now. Shortening what the user has written
+	// is better than that, if the model is told.
+	largest := roomiest(options)
+	if p := moveTo(slices.Clone(largest), true); p != nil {
+		return p, nil
 	}
 	return nil, access.Refuse(http.StatusBadRequest, codeContext,
-		"The conversation has about %d tokens and cannot be shortened without losing its context. The largest context window among the allowed models is %d tokens.", size, largest)
+		"The conversation has about %d tokens and cannot be shortened without losing its context. The largest context window among the allowed models is %d tokens, and the answer needs a part of it.",
+		size, cmp.Or(largest[0].ContextWindow, defaultWindow))
+}
+
+// roomiest returns the deployments with the largest context window.
+func roomiest(options map[string]*control.Deployment) []*control.Deployment {
+	window := func(d *control.Deployment) int64 { return cmp.Or(d.ContextWindow, defaultWindow) }
+	all := slices.Collect(maps.Values(options))
+	largest := slices.MaxFunc(all, func(a, b *control.Deployment) int { return cmp.Compare(window(a), window(b)) })
+	return slices.DeleteFunc(all, func(d *control.Deployment) bool { return window(d) < window(largest) })
 }
 
 // stay plans to go on with the current model. A conversation that has become
@@ -471,10 +492,11 @@ func (c *call) budgetPressure() float64 {
 }
 
 // dialect returns what a model needs to be different in a conversation.
-func dialect(card *catalog.Card) continuity.Dialect {
+func dialect(d *control.Deployment) continuity.Dialect {
+	card := &d.Model.Card.V
 	lab := card.Lab()
 	return continuity.Dialect{
-		Images:        slices.Contains(card.Inputs, "image"),
+		Images:        d.ReadsImages(),
 		EmptyThoughts: lab == "deepseek" && card.Reasoning,
 		ShortCallIDs:  lab == "mistral" || lab == "mistralai",
 	}

@@ -96,8 +96,10 @@ func (id identifier) used() bool { return id.weight > background }
 
 // identifiersIn returns the identifiers of a conversation, most important
 // first. What the user wrote matters more than what the agent wrote, which
-// matters more than tool output, and recent mentions matter more than old.
-func identifiersIn(messages []llm.Message) []identifier {
+// matters more than tool output, and recent mentions matter more than old. In
+// a message of which only some characters are kept, the rest counts no more
+// than tool output.
+func identifiersIn(messages []llm.Message, keep int) []identifier {
 	recent := cutBefore(messages, 10)
 	find := make(finder)
 	weights := make(map[string]float64)
@@ -119,8 +121,14 @@ func identifiersIn(messages []llm.Message) []identifier {
 		}
 		switch m.Role {
 		case llm.User:
+			text := m.Content.Text()
+			if keep < maxRequest {
+				weight = background * age
+				find.in(text, add)
+				text = clip(text, keep)
+			}
 			weight = 3 * age
-			find.in(m.Content.Text(), add)
+			find.in(text, add)
 		case llm.Assistant:
 			weight = 0.6 * age
 			find.in(m.Content.Text(), add)

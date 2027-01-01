@@ -81,6 +81,8 @@ type Deployment struct {
 	UpstreamName  string                    `db:"upstream_name" json:"upstream_name"`
 	ModelID       string                    `db:"model_id" json:"model_id"`
 	ContextWindow int64                     `db:"context_window" json:"context_window"`
+	NoTools       bool                      `db:"no_tools" json:"no_tools"`   // the model can call tools, but not on this server
+	NoImages      bool                      `db:"no_images" json:"no_images"` // the same for images
 	Price         store.JSON[catalog.Price] `db:"price" json:"price"`
 	PriceSource   string                    `db:"price_source" json:"price_source"`
 	Present       bool                      `db:"present" json:"present"`

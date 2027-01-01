@@ -27,11 +27,15 @@ const (
 	cjk
 	latinExtended
 	other
+	pictures // whole ones
 	classes
 )
 
 // Counts holds the number of characters per class.
 type Counts [classes]float64
+
+// Pictures returns the count of a number of pictures.
+func Pictures(n int) Counts { return Counts{pictures: float64(n)} }
 
 // Count classifies the characters of the texts.
 func Count(texts ...string) Counts {
@@ -99,9 +103,18 @@ func (c Counts) total() float64 {
 	return sum
 }
 
+func (c Counts) times(weights []float64) float64 {
+	sum := 0.0
+	for i, n := range c {
+		sum += weights[i] * n
+	}
+	return sum
+}
+
 // typical is the cost in tokens per character of each class, averaged over
-// the tokenizers of four open model families.
-var typical = []float64{1 / 4.5, 1 / 1.6, 1 / 1.6, 0.02, 0.35, 1 / 1.7, 1 / 2.2, 1 / 2.2}
+// the tokenizers of four open model families. For a picture, models need from
+// 250 to 2,500 tokens.
+var typical = []float64{1 / 4.5, 1 / 1.6, 1 / 1.6, 0.02, 0.35, 1 / 1.7, 1 / 2.2, 1 / 2.2, 1000}
 
 const (
 	perMessage   = 5 // tokens that the chat template adds around a message
@@ -133,18 +146,16 @@ func (e *Estimator) Estimate(modelID string, c Counts, messages int) int64 {
 		w = m.weights
 	}
 	e.mu.RUnlock()
-	sum := float64(messages * perMessage)
-	for i, n := range c {
-		sum += w[i] * n
-	}
-	return int64(math.Ceil(max(sum, 0)))
+	return int64(math.Ceil(max(c.times(w)+float64(messages*perMessage), 0)))
 }
 
-// Learn compares a request with the prompt tokens the backend counted.
+// Learn compares a request with the prompt tokens the backend counted. It
+// ignores counts that no tokenizer can have made: some servers report only the
+// part of a prompt that they had not cached.
 func (e *Estimator) Learn(modelID string, c Counts, messages int, counted int64) {
 	chars := c.total()
 	billed := float64(counted - int64(messages*perMessage))
-	if chars < minTextChars || billed <= 0 || billed > 3*chars {
+	if chars < minTextChars || billed < c.times(typical)/3 || billed > 3*chars {
 		return
 	}
 	x := make([]float64, classes)

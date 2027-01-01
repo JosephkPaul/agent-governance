@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/budget"
 	"github.com/JosephkPaul/agent-governance/internal/catalog"
 	"github.com/JosephkPaul/agent-governance/internal/config"
+	"github.com/JosephkPaul/agent-governance/internal/continuity"
 	"github.com/JosephkPaul/agent-governance/internal/control"
 	"github.com/JosephkPaul/agent-governance/internal/control/controltest"
 	"github.com/JosephkPaul/agent-governance/internal/identity"
@@ -670,6 +672,118 @@ func TestStuckSessionStaysWhenNoModelCanTakeIt(t *testing.T) {
 	}), named...)
 	if got := resp.Header.Get("X-Agentgov-Model"); got != "lab/small" {
 		t.Errorf("got %s", got)
+	}
+}
+
+// A person who pastes long texts must get an answer also from a model with a
+// small window. The model with the most room gets them, shortened.
+func TestPastedTextsAreShortenedBeforeAnError(t *testing.T) {
+	m := newModels(t, "lab/small@2000", "lab/middle@4000")
+	p := newPlatform(t, storetest.Open(t), nil, m)
+	chat := func(status, logs int, question string) (*http.Response, string) {
+		turns := []string{`{"role":"user","content":"Find out why orders fail. Never restart the database."}`}
+		for i := range logs {
+			turns = append(turns, `{"role":"assistant","content":"Send me the next log."}`,
+				fmt.Sprintf(`{"role":"user","content":"Day %d: %s"}`, i, strings.Repeat(fmt.Sprintf("shop/day%d.py load_%d failed ", i, i), 60)))
+		}
+		turns = append(turns, `{"role":"assistant","content":"I have read it."}`, fmt.Sprintf(`{"role":"user","content":%q}`, question))
+		return p.chat(status, `{"model":"auto","max_tokens":300,"messages":[`+strings.Join(turns, ",")+`]}`, "X-AgentGov-Session", "shop")
+	}
+	for _, logs := range []int{10, 11, 14} {
+		resp, _ := chat(200, logs, "What is wrong?")
+		s, sent := p.session(resp), m.last().Messages
+		if got := resp.Header.Get("X-Agentgov-Model"); got != "lab/middle" || s.State.V.View.Mode != continuity.Trimmed || s.Switches != 0 {
+			t.Errorf("with %d logs, %s got the conversation in the mode %q after %d switches", logs, got, s.State.V.View.Mode, s.Switches)
+		}
+		if start, end := sent[0].Content.Text(), sent[len(sent)-1].Content.Text(); !strings.Contains(start, "Never restart the database.") || end != "What is wrong?" {
+			t.Errorf("with %d logs, the model saw %.200q … %q", logs, start, end)
+		}
+	}
+	if _, body := chat(400, 1, strings.Repeat("What about this? ", 2000)); !strings.Contains(body, codeContext) {
+		t.Errorf("got %s", body)
+	}
+}
+
+// Ollama cuts the beginning off a prompt that is too long and does not say so.
+// The platform must notice it before, and with a margin, because it only
+// estimates the size.
+func TestPromptsAreNotCutByTheServer(t *testing.T) {
+	m := newModels(t, "lab/small@4000")
+	p := newPlatform(t, storetest.Open(t), nil, m)
+	p.Check(p.DB.Change(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(t.Context(), `UPDATE backends SET kind = ?`, backend.Ollama)
+		return errors.Join(err, store.Bump(t.Context(), tx))
+	}))
+	p.Refresh()
+	// This model needs a quarter more tokens than the platform expects.
+	size := func(r llm.Request) int64 {
+		return tokens.NewEstimator().Estimate("", countTools(r.Tools).Add(countMessages(r.Messages)), len(r.Messages)) * 5 / 4
+	}
+	m.respond(func(r llm.Request) (int, string) {
+		return 200, strings.Replace(bashCall, `"prompt_tokens":1000`, fmt.Sprintf(`"prompt_tokens":%d`, min(size(r), 4000)), 1)
+	})
+	named := []string{"X-AgentGov-Session", "tight"}
+	p.chat(200, conversation(0, nil), named...)
+	for steps := 4; steps < 30; steps++ {
+		p.chat(200, conversation(steps, varied), named...)
+		if got := size(*m.last()); got > 4000 {
+			t.Fatalf("after %d steps the server got %d tokens", steps, got)
+		}
+	}
+
+	// The platform cannot shorten this format, so the client has to hear of it.
+	ask := func(words int) (*http.Response, string) {
+		return p.post("/v1/messages", fmt.Sprintf(`{"model":"auto","max_tokens":100,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("tide ", words)), "X-AgentGov-Session", "notes")
+	}
+	m.respond(func(llm.Request) (int, string) {
+		return 200, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`
+	})
+	if resp, body := ask(100); resp.StatusCode != 200 {
+		t.Errorf("got %d, %s", resp.StatusCode, body)
+	}
+	if resp, body := ask(4000); resp.StatusCode != 400 || !strings.Contains(body, "prompt is too long") {
+		t.Errorf("got %d, %s", resp.StatusCode, body)
+	}
+}
+
+// A server can lack what the model is able to do in general, as Ollama does
+// when the part for images was not installed.
+func TestServerThatLacksAnAbility(t *testing.T) {
+	m := newModels(t, "lab/large")
+	p := newPlatform(t, storetest.Open(t), nil, m)
+	data := strings.Repeat("iVBORw0KGgo/", 50_000)
+	picture := `{"model":"auto","messages":[{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,` + data + `"}}]}]}`
+	tool := `{"model":"auto","messages":[{"role":"user","content":"Which day is it?"}],"tools":[{"type":"function","function":{"name":"date"}}]}`
+	others := map[string]string{
+		"/v1/messages":  `{"model":"auto","max_tokens":100,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + data + `"}}]}]}`,
+		"/v1/responses": `{"model":"auto","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + data + `"}]}]}`,
+	}
+	p.chat(200, picture)
+	p.chat(200, tool)
+	for path, body := range others {
+		if resp, answer := p.post(path, body); resp.StatusCode != 200 {
+			t.Errorf("%s: a picture is not a long text, got %d %s", path, resp.StatusCode, answer)
+		}
+	}
+	asked := m.count()
+	p.Check(p.DB.Change(t.Context(), func(tx *store.Tx) error {
+		_, err := tx.Exec(t.Context(), `UPDATE deployments SET no_images = TRUE, no_tools = TRUE`)
+		return errors.Join(err, store.Bump(t.Context(), tx))
+	}))
+	p.Refresh()
+	if _, body := p.chat(400, picture); !strings.Contains(body, "cannot read images") {
+		t.Errorf("got %s", body)
+	}
+	if _, body := p.chat(400, tool); !strings.Contains(body, "cannot call tools") {
+		t.Errorf("got %s", body)
+	}
+	for path, body := range others {
+		if resp, answer := p.post(path, body); resp.StatusCode != 400 || !strings.Contains(answer, "cannot read images") {
+			t.Errorf("%s: got %d %s", path, resp.StatusCode, answer)
+		}
+	}
+	if m.count() != asked {
+		t.Error("a server was asked for what it cannot do")
 	}
 }
 

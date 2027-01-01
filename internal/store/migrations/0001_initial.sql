@@ -150,6 +150,8 @@ CREATE TABLE deployments (
   upstream_name  TEXT NOT NULL,
   model_id       TEXT NOT NULL,
   context_window BIGINT NOT NULL,
+  no_tools       BOOLEAN NOT NULL,
+  no_images      BOOLEAN NOT NULL,
   price          TEXT NOT NULL,
   price_source   TEXT NOT NULL,
   present        BOOLEAN NOT NULL,

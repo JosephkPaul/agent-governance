@@ -225,6 +225,7 @@ const modes: Record<string, string> = {
   full: 'the whole conversation',
   masked: 'the conversation without old tool results',
   compact: 'a summary with all goals, limits, and names, and the latest steps',
+  trimmed: 'a summary with all limits and the latest steps, but only the beginning and end of long messages',
 }
 
 export function Decisions({ rows }: { rows: Decision[] }) {

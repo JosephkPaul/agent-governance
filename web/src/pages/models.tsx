@@ -366,7 +366,21 @@ function Servers({ onChange }: { onChange: () => void }) {
                       cell: (d) => <span className="mono">{d.upstream_name}</span>,
                       sort: (d) => d.upstream_name,
                     },
-                    { head: 'Recognised as', cell: (d) => d.model_id, sort: (d) => d.model_id },
+                    {
+                      head: 'Recognised as',
+                      cell: (d) => (
+                        <>
+                          {d.model_id}
+                          {(d.no_tools || d.no_images) && (
+                            <div className="quiet">
+                              {[d.no_tools && 'cannot call tools', d.no_images && 'cannot read pictures'].filter(Boolean).join(' and ')} on
+                              this server
+                            </div>
+                          )}
+                        </>
+                      ),
+                      sort: (d) => d.model_id,
+                    },
                     {
                       head: 'Context',
                       cell: (d) => (d.context_window ? count(d.context_window) : 'unknown'),

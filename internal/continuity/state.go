@@ -70,15 +70,17 @@ type Problem struct {
 }
 
 const (
-	maxGoal       = 12_000 // characters
-	maxRequest    = 4_000
+	maxRequest    = 4_000 // characters; the first request keeps three times as many
 	maxRequests   = 40
 	maxConstraint = 400
 	maxItems      = 40
 )
 
 // Extract computes the state of a conversation.
-func Extract(messages []llm.Message) State {
+func Extract(messages []llm.Message) State { return extract(messages, maxRequest) }
+
+// extract keeps the given number of characters of each message from the user.
+func extract(messages []llm.Message, keep int) State {
 	s := State{Requests: []string{}, Constraints: []string{}, Plan: []Step{}, Files: []File{}, Checks: []Check{}, Problems: []Problem{}, Tools: []string{}}
 	calls := make(map[string]llm.FunctionCall)
 	var failures []*trouble
@@ -86,7 +88,7 @@ func Extract(messages []llm.Message) State {
 		text := m.Content.Text()
 		switch m.Role {
 		case llm.User:
-			s.addRequest(text)
+			s.addRequest(text, keep)
 		case llm.Assistant:
 			s.Steps++
 			if strings.TrimSpace(text) != "" {
@@ -112,7 +114,7 @@ func Extract(messages []llm.Message) State {
 	return s
 }
 
-func (s *State) addRequest(text string) {
+func (s *State) addRequest(text string, keep int) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
@@ -125,10 +127,10 @@ func (s *State) addRequest(text string) {
 		s.Constraints = s.Constraints[len(s.Constraints)-maxItems:]
 	}
 	if s.Goal == "" {
-		s.Goal = clip(text, maxGoal)
+		s.Goal = clip(text, 3*keep)
 		return
 	}
-	s.Requests = append(s.Requests, clip(text, maxRequest))
+	s.Requests = append(s.Requests, clip(text, keep))
 	if len(s.Requests) > maxRequests {
 		s.Requests = s.Requests[1:]
 	}
@@ -355,8 +357,10 @@ func clip(s string, limit int) string {
 		return s
 	}
 	head := limit * 2 / 3
-	return strings.ToValidUTF8(s[:head], "") + "\n[... shortened ...]\n" + strings.ToValidUTF8(s[len(s)-(limit-head):], "")
+	return strings.ToValidUTF8(s[:head], "") + shortened + strings.ToValidUTF8(s[len(s)-(limit-head):], "")
 }
+
+const shortened = "\n[... shortened ...]\n"
 
 // Stuck reports whether the agent keeps running into the same failure: three
 // times or more within its last six steps, and not solved since.

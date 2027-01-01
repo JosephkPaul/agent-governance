@@ -97,7 +97,7 @@ Errors have the format of the API that was called. In the OpenAI format:
 | `policy_denied` | 403 | A rule or the registration forbids it. Repeating does not help. |
 | `approval_required` | 403 | A person has been asked. Repeat the request later. |
 | `model_not_found` | 404 | No server offers this model. |
-| `context_length_exceeded` | 400 | The conversation fits into no allowed model, even when it is shortened. |
+| `context_length_exceeded` | 400 | The conversation fits into no allowed model, even when it is shortened. Mostly the latest message alone is too long. |
 | `invalid_request`, `request_too_large` | 400, 413 | Correct the request. |
 | `loop_detected`, `step_limit_reached` | 403 | The agent repeats itself, or its session is too long. A person should look at it. |
 | `budget_exceeded` | 429 | Wait for the next period, or ask for a higher limit. The answer carries `X-Should-Retry: false`, so the official libraries do not repeat it. |

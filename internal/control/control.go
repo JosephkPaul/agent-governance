@@ -37,6 +37,18 @@ type Deployment struct {
 	Prior   catalog.Prior
 }
 
+// CallsTools reports whether a request with tools can go here.
+func (d *Deployment) CallsTools() bool { return d.Model.Card.V.Tools && !d.NoTools }
+
+// ReadsImages reports whether a request with images can go here.
+func (d *Deployment) ReadsImages() bool {
+	return slices.Contains(d.Model.Card.V.Inputs, "image") && !d.NoImages
+}
+
+// CutsPrompts reports whether the server removes the beginning of a prompt that
+// is too long without saying so.
+func (d *Deployment) CutsPrompts() bool { return d.Backend.Kind == backend.Ollama }
+
 // Policy returns the attributes that rules can test.
 func (d *Deployment) Policy() policy.Model {
 	return policy.Model{

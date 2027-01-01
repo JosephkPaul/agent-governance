@@ -166,13 +166,57 @@ func TestViewKeepsThePromptPrefixStable(t *testing.T) {
 func TestCheckFindsLostContext(t *testing.T) {
 	m := conversation(5)
 	lossy := []llm.Message{m[0], text(llm.User, "Fix the bug in the billing code."), m[len(m)-1]}
-	r := factsOf(m).check(lossy, Compact, Target{Window: 100_000, Size: size}, 100_000)
+	r := factsOf(m, maxRequest).check(lossy, Compact, Target{Window: 100_000, Size: size}, 100_000)
 	if r.OK() || r.Coverage > 0.8 || !slices.ContainsFunc(r.Missing, func(s string) bool { return strings.Contains(s, "Never change the public API") }) {
 		t.Errorf("a lossy summary must be refused, got %+v", r)
 	}
 	orphan := []llm.Message{m[0], m[1], result("gone", "x")}
-	if r := factsOf(m[:2]).check(orphan, Compact, Target{Window: 100_000, Size: size}, 100_000); r.OK() {
+	if r := factsOf(m[:2], maxRequest).check(orphan, Compact, Target{Window: 100_000, Size: size}, 100_000); r.OK() {
 		t.Error("a tool result without its call must be refused")
+	}
+}
+
+// A person who pastes long texts into a chat must not run into an error, and
+// what they asked for must not get lost.
+func TestLongMessagesAreShortenedAsALastResort(t *testing.T) {
+	m := []llm.Message{text(llm.User, "Find out why orders fail (ticket SHOP-77). Never restart the database server.")}
+	for i := range 12 {
+		var log strings.Builder
+		for line := range 30 {
+			fmt.Fprintf(&log, "shop/orders_%d.py:%d load_%d\n", i*100+line, line, i*1000+line)
+		}
+		m = append(m, text(llm.Assistant, "Please send me the next log."), text(llm.User, fmt.Sprintf("Log of day %d:\n%sThe shop was slow that day.", i, log.String())))
+	}
+	m = append(m, text(llm.Assistant, "I have read them."), text(llm.User, "So, what is wrong?"))
+
+	target := Target{Window: 4096, Output: 500, Size: size}
+	if _, _, err := Prepare(m, target, 10, false); !errors.Is(err, ErrNoFit) {
+		t.Fatalf("messages of the user must stay complete as long as there is another way, got %v", err)
+	}
+	target.Squeeze = true
+	view, report, err := Prepare(m, target, 10, false)
+	if err != nil || view.Mode != Trimmed || report.Mode != Trimmed || report.Tokens > target.Window-target.Output {
+		t.Fatalf("got %+v, %+v, %v", view, report, err)
+	}
+	out, ok := view.Apply(m)
+	if !ok {
+		t.Fatal("the view must apply to its own conversation")
+	}
+	all := out[0].Content.Text()
+	for _, fact := range []string{"SHOP-77", "Never restart the database server.", "Log of day 0:", "The shop was slow that day.", "ask for it"} {
+		if !strings.Contains(all, fact) {
+			t.Errorf("%q is missing in:\n%s", fact, all)
+		}
+	}
+	if got := out[len(out)-1].Content.Text(); got != "So, what is wrong?" {
+		t.Errorf("the last message is %q", got)
+	}
+
+	if view, _, err := Prepare(m, Target{Window: 50_000, Output: 500, Size: size, Squeeze: true}, 10, false); err != nil || view.Mode != Full {
+		t.Errorf("nothing must be cut when there is room, got %+v, %v", view, err)
+	}
+	if _, _, err := Prepare(append(m, text(llm.User, strings.Repeat("What about this? ", 2000))), target, 10, false); !errors.Is(err, ErrNoFit) {
+		t.Errorf("a question that is too long itself must be refused, got %v", err)
 	}
 }
 

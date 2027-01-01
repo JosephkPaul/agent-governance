@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -181,6 +182,20 @@ func (p *platform) call(s *mcp.ClientSession, name string, args any) *mcp.CallTo
 	return res
 }
 
+// closeShop ends the tool server and waits until every call notices. At first,
+// a call can still find a connection that is just being closed.
+func (p *platform) closeShop(s *mcp.ClientSession) {
+	p.Helper()
+	p.shop.CloseClientConnections()
+	p.shop.Close()
+	for i := range 10 {
+		if res := p.call(s, "shop__get_order", map[string]any{"id": strconv.Itoa(i)}); strings.Contains(textOf(res), "cannot be reached") {
+			return
+		}
+	}
+	p.Fatal("calls still find the tool server")
+}
+
 func textOf(r *mcp.CallToolResult) string {
 	var b strings.Builder
 	for _, c := range r.Content {
@@ -287,8 +302,7 @@ func TestApprovalOfACallThatWasNotMade(t *testing.T) {
 		p.Check(err)
 		_, err = approval.Decide(t.Context(), db, "user:ann", open[0].ID, true, "")
 		p.Check(err)
-		p.shop.CloseClientConnections()
-		p.shop.Close()
+		p.closeShop(s)
 		for range 2 {
 			if res := p.call(s, "shop__refund_order", refund); !strings.HasSuffix(textOf(res), "the call was not made. Try again later. The approval stays valid.") {
 				t.Errorf("got %s", textOf(res))
@@ -306,7 +320,7 @@ func TestApprovalOfACallThatWasNotMade(t *testing.T) {
 			t.Errorf("the approval holds for one call, got %s", textOf(res))
 		}
 		for _, e := range p.Events("tool.call") {
-			if !strings.Contains(e.Record, open[0].ID) {
+			if strings.Contains(e.Record, "refund_order") && !strings.Contains(e.Record, open[0].ID) {
 				t.Errorf("the log must name the approval that allowed a call, got %s", e.Record)
 			}
 		}
@@ -376,9 +390,7 @@ func TestFailingToolServer(t *testing.T) {
 	if e := p.Events("tool.result"); !strings.Contains(e[0].Record, "overrides_instructions") {
 		t.Errorf("an error is checked like a result, got %s", e[0].Record)
 	}
-	p.shop.CloseClientConnections()
-	p.shop.Close()
-	p.call(s, "shop__slow", order) // this one may still use the connection that is being closed
+	p.closeShop(s)
 	for range 3 {
 		expect("shop__slow", "The tool server cannot be reached, so the call was not made. Try again later.")
 	}

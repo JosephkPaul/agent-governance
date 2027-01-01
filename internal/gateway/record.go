@@ -81,8 +81,13 @@ func (c *call) settle(ctx context.Context, res result, req *llm.Request) {
 		c.Rules.Unrecorded()
 	}
 	if res.metered && res.failed == "" && !res.cached {
-		c.Pool.Measured(d.ID, elapsed)
-		if !c.media && c.sent != (tokens.Counts{}) {
+		if d.Loaded { // the first call to another one mostly waits for the model to load
+			c.Pool.Measured(d.ID, elapsed)
+		}
+		// The count of a prompt that the server may have cut teaches nothing.
+		window, _ := c.room(d, 0)
+		whole := !d.CutsPrompts() || c.size(d) <= window
+		if whole && !c.media && c.sent != (tokens.Counts{}) {
 			c.Estimator.Learn(d.ModelID, c.sent, c.messages, res.used.In)
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/JosephkPaul/agent-governance/internal/backend"
 	"github.com/JosephkPaul/agent-governance/internal/budget"
 	"github.com/JosephkPaul/agent-governance/internal/continuity"
+	"github.com/JosephkPaul/agent-governance/internal/control"
 	"github.com/JosephkPaul/agent-governance/internal/guard"
 	"github.com/JosephkPaul/agent-governance/internal/llm"
 	"github.com/JosephkPaul/agent-governance/internal/optimize"
@@ -275,7 +276,7 @@ func (c *call) compose(req *llm.Request, p *plan) *llm.Request {
 	// The view may have fewer messages than the conversation. What is left of
 	// the end is unchanged, so positions are counted from there.
 	since := min(max(len(viewed)-(len(req.Messages)-p.since), 0), len(viewed))
-	out.Messages = continuity.Adapt(viewed, since, dialect(&p.target.Model.Card.V))
+	out.Messages = continuity.Adapt(viewed, since, dialect(p.target))
 	out.Model = p.target.UpstreamName
 	if out.Stream {
 		options := llm.StreamOptions{}
@@ -288,9 +289,9 @@ func (c *call) compose(req *llm.Request, p *plan) *llm.Request {
 	tools := countTools(out.Tools)
 	c.sent, c.messages = tools.Add(countMessages(out.Messages)), len(out.Messages)
 	c.trimmed = 0
-	if p.view.Mode == continuity.Masked || p.view.Mode == continuity.Compact {
+	if p.view.Cut > 0 {
 		full := c.Estimator.Estimate(p.target.ModelID, tools.Add(countMessages(req.Messages)), len(req.Messages))
-		c.trimmed = max(full-c.Estimator.Estimate(p.target.ModelID, c.sent, c.messages), 0)
+		c.trimmed = max(full-c.size(p.target), 0)
 	}
 	return &out
 }
@@ -307,7 +308,7 @@ func (c *call) reserve(ctx context.Context, out *llm.Request) error {
 		}
 		known = countMessages(out.Messages[:last+1])
 	}
-	limit, err := c.holdBudget(ctx, c.Estimator.Estimate(c.target.ModelID, c.sent, c.messages), c.Estimator.Estimate(c.target.ModelID, known, 0), output)
+	limit, err := c.holdBudget(ctx, c.size(c.target), c.Estimator.Estimate(c.target.ModelID, known, 0), output)
 	if err != nil || limit == 0 {
 		return err
 	}
@@ -317,6 +318,11 @@ func (c *call) reserve(ctx context.Context, out *llm.Request) error {
 		out.MaxTokens = limit
 	}
 	return nil
+}
+
+// size estimates the prompt tokens of the current request on a server.
+func (c *call) size(d *control.Deployment) int64 {
+	return c.Estimator.Estimate(d.ModelID, c.sent, c.messages)
 }
 
 // fresh reports whether the target has not cached the conversation.

@@ -348,13 +348,17 @@ func TestTokenInTheAddress(t *testing.T) {
 	}
 	f.server.CloseClientConnections()
 	f.server.Close()
-	for i := range 4 {
+	// A call on a connection that is just being closed may have reached the
+	// server. Once all of them are gone, it is certain that no call did.
+	for i, unreachable := 0, 0; unreachable < 3; i++ {
 		err := call()
-		if err == nil || strings.Contains(err.Error(), "k+1") || strings.Contains(err.Error(), "team=a") {
-			t.Errorf("after %d errors: got %v", i, err)
-		}
-		if i > 0 && !errors.Is(err, ErrUnreachable) { // the first call may still use the connection that is being closed
-			t.Errorf("after %d errors: got %v", i, err)
+		switch {
+		case err == nil || strings.Contains(err.Error(), "k+1") || strings.Contains(err.Error(), "team=a"):
+			t.Fatalf("after %d errors: got %v", i, err)
+		case errors.Is(err, ErrUnreachable):
+			unreachable++
+		case unreachable > 0 || i == 10:
+			t.Fatalf("after %d errors: got %v", i, err)
 		}
 	}
 	if _, err := f.Refresh(ctx); err != nil {

@@ -17,6 +17,7 @@ const (
 	Full    = "full"    // everything
 	Masked  = "masked"  // old tool output is replaced by a short pointer
 	Compact = "compact" // the task state and the most recent steps
+	Trimmed = "trimmed" // the same, with long messages of the user shortened
 )
 
 // View says how the history that a client sends is presented to the model. It
@@ -26,11 +27,8 @@ const (
 type View struct {
 	Mode string `json:"mode,omitzero"`
 	Cut  int    `json:"cut,omitzero"`  // messages before this index are rewritten
+	Keep int    `json:"keep,omitzero"` // characters of each user message, if they are trimmed
 	Hash string `json:"hash,omitzero"` // of those messages, to notice edited history
-}
-
-func newView(mode string, cut int, messages []llm.Message) View {
-	return View{mode, cut, hashOf(messages[:cut])}
 }
 
 func hashOf(messages []llm.Message) string {
@@ -55,10 +53,13 @@ func (v View) Apply(messages []llm.Message) ([]llm.Message, bool) {
 	if v.Cut > len(messages) || hashOf(messages[:v.Cut]) != v.Hash {
 		return messages, false
 	}
-	if v.Mode == Masked {
+	switch v.Mode {
+	case Masked:
 		return mask(messages, v.Cut), true
+	case Trimmed:
+		return compact(messages, v.Cut, v.Keep), true
 	}
-	return compact(messages, v.Cut), true
+	return compact(messages, v.Cut, maxRequest), true
 }
 
 // cutBefore returns the index where the last keep model turns begin. The part
@@ -115,7 +116,7 @@ func mentions(text string, limit int) []string {
 	return ids
 }
 
-func compact(messages []llm.Message, cut int) []llm.Message {
+func compact(messages []llm.Message, cut, keep int) []llm.Message {
 	var out []llm.Message
 	for _, m := range messages[:cut] {
 		if m.Role != llm.System && m.Role != llm.Developer {
@@ -123,7 +124,7 @@ func compact(messages []llm.Message, cut int) []llm.Message {
 		}
 		out = append(out, m)
 	}
-	capsule := capsuleFor(messages[len(out):cut])
+	capsule := capsuleFor(messages[len(out):cut], keep)
 	tail := messages[cut:]
 	if len(tail) > 0 && tail[0].Role == llm.User {
 		// Two user messages in a row break the chat templates of many models.
@@ -141,7 +142,7 @@ func Capsule(messages []llm.Message) string {
 	for start < len(messages) && (messages[start].Role == llm.System || messages[start].Role == llm.Developer) {
 		start++
 	}
-	return capsuleFor(messages[start:])
+	return capsuleFor(messages[start:], maxRequest)
 }
 
 const (
@@ -150,13 +151,13 @@ const (
 	maxBackground  = 60 // of them, how many only tools mentioned
 )
 
-func capsuleFor(messages []llm.Message) string {
-	text := render(Extract(messages))
+func capsuleFor(messages []llm.Message, keep int) string {
+	text := render(extract(messages, keep))
 	// Add the identifiers that the state does not mention yet, most important
 	// first.
 	var add []string
 	seen := 0
-	for _, id := range identifiersIn(messages) {
+	for _, id := range identifiersIn(messages, keep) {
 		if len(add) == maxIdentifiers || seen == maxBackground {
 			break
 		}
@@ -169,6 +170,9 @@ func capsuleFor(messages []llm.Message) string {
 	}
 	if len(add) > 0 {
 		text += "\n## Names and values used so far (exact spelling)\n" + strings.Join(add, "\n") + "\n"
+	}
+	if strings.Contains(text, shortened) {
+		text += "\nWhere it says" + strings.ReplaceAll(shortened, "\n", " ") + "a long text was cut. If you need the rest, ask for it.\n"
 	}
 	return "<task_state>\n" + strings.ReplaceAll(text, "</task_state", "<\\/task_state") + "</task_state>"
 }
@@ -251,6 +255,8 @@ type Target struct {
 	Window int64 // context window in tokens
 	Output int64 // tokens to keep free for the answer
 	Size   func([]llm.Message) int64
+	// Squeeze shortens long messages of the user rather than to give up.
+	Squeeze bool
 }
 
 // comfortable is the share of the free window that a conversation may fill
@@ -268,29 +274,43 @@ func Prepare(messages []llm.Message, target Target, recent int, fresh bool) (Vie
 			return View{Mode: Full}, Report{Mode: Full, Coverage: 1, Tokens: size, Fits: true}, nil
 		}
 	}
-	facts := factsOf(messages)
+	facts := factsOf(messages, maxRequest)
 	if fresh {
 		recent = min(recent, 2)
 	} else if cut := cutBefore(messages, recent); cut > 0 {
 		if r := facts.check(mask(messages, cut), Masked, target, limit); r.OK() {
-			return newView(Masked, cut, messages), r, nil
+			return View{Mode: Masked, Cut: cut, Hash: hashOf(messages[:cut])}, r, nil
 		}
 	}
-	var last Report
-	for keep := recent; keep >= 1; keep /= 2 {
-		cut := cutBefore(messages, keep)
-		if cut == 0 {
-			continue
-		}
-		out := compact(messages, cut)
-		if last = facts.check(out, Compact, target, limit); last.OK() {
-			return newView(Compact, cut, messages), last, nil
-		}
+	view, report, ok := facts.compact(messages, target, limit, recent)
+	for keep := maxRequest / 4; !ok && target.Squeeze && keep >= 100; keep /= 2 {
+		view, report, ok = factsOf(messages, keep).compact(messages, target, limit, recent)
 	}
-	if fresh {
+	switch {
+	case ok:
+		return view, report, nil
+	case fresh:
 		return Prepare(messages, target, recent, false)
 	}
-	return View{}, last, ErrNoFit
+	return View{}, report, ErrNoFit
+}
+
+// compact tries the task state with fewer and fewer of the recent steps.
+func (f facts) compact(messages []llm.Message, target Target, limit int64, recent int) (View, Report, bool) {
+	view, report := View{Mode: Compact}, Report{}
+	if f.keep < maxRequest {
+		view = View{Mode: Trimmed, Keep: f.keep}
+	}
+	for ; recent >= 1; recent /= 2 {
+		if view.Cut = cutBefore(messages, recent); view.Cut == 0 {
+			continue
+		}
+		if report = f.check(compact(messages, view.Cut, f.keep), view.Mode, target, limit); report.OK() {
+			view.Hash = hashOf(messages[:view.Cut])
+			return view, report, true
+		}
+	}
+	return View{}, report, false
 }
 
 // ErrNoFit means that no presentation keeps the context and fits the model.
@@ -311,12 +331,13 @@ func (r Report) OK() bool { return r.Fits && len(r.Missing) == 0 && r.Coverage >
 
 // facts are the parts of a conversation that a hand-over must not lose.
 type facts struct {
+	keep  int // characters of each message from the user
 	state State
 	ids   []identifier
 }
 
-func factsOf(messages []llm.Message) facts {
-	return facts{Extract(messages), identifiersIn(messages)}
+func factsOf(messages []llm.Message, keep int) facts {
+	return facts{keep, extract(messages, keep), identifiersIn(messages, keep)}
 }
 
 // check compares what the model will see with the original conversation. It

@@ -5,6 +5,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -87,6 +88,77 @@ func (e *Envelope) Opening() (system, user string) {
 		}
 	}
 	return system, ""
+}
+
+// Reading is what a model gets to read of a pass-through request.
+type Reading struct {
+	Texts    []string
+	Messages int
+	Pictures int
+	Tools    bool
+}
+
+// Reading goes through the content of all pass-through APIs. It leaves out the
+// data of pictures and files.
+func (e *Envelope) Reading() Reading {
+	var body struct {
+		System       any              `json:"system"`
+		Instructions any              `json:"instructions"`
+		Messages     []any            `json:"messages"`
+		Input        any              `json:"input"`
+		Tools        []jsontext.Value `json:"tools"`
+	}
+	if json.Unmarshal(e.Extra, &body, lenient) != nil {
+		return Reading{Texts: []string{string(e.Extra)}, Messages: 1}
+	}
+	items, _ := body.Input.([]any)
+	r := Reading{Messages: max(len(body.Messages)+len(items), 1), Tools: len(body.Tools) > 0}
+	for _, t := range body.Tools {
+		r.Texts = append(r.Texts, string(t))
+	}
+	for _, v := range []any{body.System, body.Instructions, body.Messages, body.Input} {
+		r.add("text", v)
+	}
+	return r
+}
+
+func (r *Reading) add(key string, v any) {
+	switch v := v.(type) {
+	case string:
+		switch key {
+		case "type":
+			if v == "image" || v == "input_image" {
+				r.Pictures++
+			}
+		case "role", "id", "call_id", "tool_use_id":
+		default:
+			if key == "text" || key == "content" || key == "output" || !encoded(v) {
+				r.Texts = append(r.Texts, v)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			r.add(key, item)
+		}
+	case map[string]any:
+		if key == "input" { // the arguments of a tool call
+			arguments, _ := json.Marshal(v, lenient)
+			r.Texts = append(r.Texts, string(arguments))
+			return
+		}
+		for name, item := range v {
+			r.add(name, item)
+		}
+	}
+}
+
+// encoded reports whether a string holds the data of a picture, a file, or a
+// signature rather than something to read.
+func encoded(s string) bool {
+	const sample = 256
+	return len(s) >= sample && !strings.ContainsFunc(s[len(s)-sample:], func(r rune) bool {
+		return r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("+/=-_", r)
+	})
 }
 
 // looseText returns the text in a string or in a list of parts.

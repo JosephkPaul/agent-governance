@@ -96,14 +96,17 @@ A move costs the prompt cache and always carries some risk, so a session stays w
 
 ## How the context survives
 
-A new model gets the whole conversation if it fits comfortably. If not, the platform shortens it in two steps:
+A new model gets the whole conversation if it fits comfortably. If not, the platform shortens it, with as little as possible in this order:
 
 1. **Masked.** Old tool output is replaced by a pointer that names what it mentioned. All messages stay.
 2. **Compact.** The older part becomes a *task state*: the original request and all later user messages word for word, the constraints, the open steps of the plan, files read and changed, the last result of every test and build command, failures that are still open, and the exact spelling of names, paths, ticket numbers, and amounts. The last steps stay as they are.
+3. **Trimmed.** The same, but older long messages of the user keep only their beginning and end. This is for texts that somebody has pasted, it happens only when the agent would get an error otherwise, and the model is told where something is missing.
 
 No model writes this summary. Fixed rules collect it, for two reasons. Studies find that constraints a user stated once are the first thing a written summary loses, and a rule gives the same text every time, so that the prompt cache of the new model stays warm.
 
 Before the hand-over, a separate check compares what the new model will see with the original conversation. If the goal, a constraint, an open step, or more than 5 % of the names in use would be missing, the hand-over does not happen, and the next option is tried.
+
+Ollama cuts the beginning off a prompt that is too long and does not say so. The platform can only estimate the size of a prompt, so it leaves a fifth of the window free for models on Ollama.
 
 A model that takes over from one that got stuck receives the task state with only the last two steps. Otherwise it tends to copy the failed attempts.
 
@@ -112,7 +115,7 @@ Differences between models are handled on the way: reasoning blocks that another
 With `guard.store_task_state`, the task state is also kept encrypted, so that another agent of the team can continue: `GET /v1/sessions/{id}/state`.
 
 > [!NOTE]
-> The Anthropic Messages and OpenAI Responses formats are passed through unchanged. Sessions in these formats get failover and the first choice of a model, but no shortening. A Responses conversation that continues with `previous_response_id` stays on the server that holds it.
+> The Anthropic Messages and OpenAI Responses formats are passed through unchanged. Sessions in these formats get failover and the first choice of a model, but no shortening. When such a conversation gets too long, the agent receives an error and can shorten it itself. A Responses conversation that continues with `previous_response_id` stays on the server that holds it.
 
 ## Where tokens are saved
 

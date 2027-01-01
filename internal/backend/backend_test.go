@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -165,7 +166,11 @@ func TestDiscoverOllama(t *testing.T) {
 		for _, d := range deployments {
 			switch d.UpstreamName {
 			case "gemma4:e4b-it-qat":
-				if d.Present || d.ContextWindow != 32768 || d.PriceSource != PriceReference {
+				if d.Present || d.ContextWindow != 32768 || d.PriceSource != PriceReference || d.NoTools || !d.NoImages {
+					t.Errorf("got %+v", d)
+				}
+			case "my-embedder:latest":
+				if d.NoTools || d.NoImages { // nobody would ask it for that
 					t.Errorf("got %+v", d)
 				}
 			case "gpt-oss:20b":
@@ -224,6 +229,35 @@ func TestConfigOwnsItsServers(t *testing.T) {
 	}
 	if list, err := m.List(ctx); err != nil || len(list) != 0 {
 		t.Errorf("a server that left the file must go, got %+v, %v", list, err)
+	}
+}
+
+// llama.cpp serves a model without its part for images when nobody names it.
+func TestServerWithoutImages(t *testing.T) {
+	m, ctx := newManager(t, storetest.Open(t)), t.Context()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"gemma-4-e4b-it","architecture":{"input_modalities":["text"]}},{"id":"gemma-4-e2b-it","architecture":{"input_modalities":["text","image"]}},
+			{"id":"qwen3.5-4b"},{"id":"my-model","architecture":{"input_modalities":["text","image"]}}]}`)
+	}))
+	defer server.Close()
+	if _, err := m.Save(ctx, "user:a", "", Input{Name: "cpp", Kind: OpenAI, BaseURL: server.URL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deployments, err := m.Deployments(ctx)
+	if err != nil || len(deployments) != 4 {
+		t.Fatalf("got %+v, %v", deployments, err)
+	}
+	for _, d := range deployments {
+		if d.NoTools || d.NoImages != (d.UpstreamName == "gemma-4-e4b-it") {
+			t.Errorf("got %+v", d)
+		}
+	}
+	var card store.JSON[catalog.Card]
+	if err := store.Scalar(ctx, m.db, &card, `SELECT card FROM models WHERE id = ?`, "local/my-model"); err != nil || !slices.Contains(card.V.Inputs, "image") || !card.V.Tools {
+		t.Errorf("got %+v, %v", card.V, err)
 	}
 }
 

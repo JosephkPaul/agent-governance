@@ -174,9 +174,9 @@ curl -X POST https://agents.example.com/api/v1/halt -H "Authorization: Bearer $A
 | `policy_denied` | A rule or the registration forbids it. The message names the rule, and *Audit log* has the details. |
 | `approval_required` | A person has to decide on the page *Approvals*. Then repeat the request. |
 | `model_unavailable` | No server that may answer is reachable. Look at *Models*. |
-| `context_length_exceeded` | Even the shortened conversation does not fit any allowed model. |
+| `context_length_exceeded` | Even the shortened conversation does not fit any allowed model. Mostly the latest message alone is too long. |
 | `budget_exceeded` | A limit on the page *Budgets* is reached. The official libraries do not retry this error. |
 | `loop_detected`, `step_limit_reached` | The agent repeats itself, or took more steps than `limits` allows. |
-| Agents forget the beginning of a task | The model server cuts long prompts. See the note about `OLLAMA_CONTEXT_LENGTH` in [Getting started](getting-started.md#2-install). |
+| Agents forget the beginning of a task | The model server cuts long prompts without an error. Connect Ollama as the kind `ollama`, so that the platform knows the window, and see the note about `OLLAMA_CONTEXT_LENGTH` in [Getting started](getting-started.md#2-install). |
 | Tools do not appear | They have not been reviewed, the registration does not include them, or a rule forbids them. |
 | The first answer takes very long | The model server has to load the model first. |

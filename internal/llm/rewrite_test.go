@@ -1,6 +1,8 @@
 package llm
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -59,6 +61,39 @@ func TestRewriter(t *testing.T) {
 	for _, want := range []string{`"content":"HI"`, `"reasoning":"WHY"`, `"arguments":"X"`, `"system_fingerprint":"s"`, `"finish_reason":"stop"`} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("%s is missing in %s", want, body)
+		}
+	}
+}
+
+// The size of a request decides which models can take it. A picture must not
+// count as the megabytes of text that it looks like.
+func TestReading(t *testing.T) {
+	picture := strings.Repeat("iVBORw0KGgo/", 1000) + "=="
+	for name, c := range map[string]struct {
+		body string
+		want Reading
+	}{
+		"messages": {`{"model":"m","system":[{"type":"text","text":"Be brief"}],"tools":[{"name":"look"}],"messages":[
+			{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + picture + `"}}]},
+			{"role":"assistant","content":[{"type":"thinking","thinking":"Hm","signature":"` + picture + `"},{"type":"tool_use","id":"1","name":"look","input":{"at":{"x":1}}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"1","content":[{"type":"text","text":"a cat"},{"type":"image","source":{"type":"base64","data":"` + picture + `"}}]}]}]}`,
+			Reading{[]string{"Be brief", "Hm", "What is this?", "a cat", "image/png", "look", `{"at":{"x":1}}`, `{"name":"look"}`}, 3, 2, true}},
+		"responses": {`{"model":"m","instructions":"Be brief","input":[{"role":"user","content":[{"type":"input_text","text":"What is this?"},{"type":"input_image","image_url":"data:image/png;base64,` + picture + `"}]},
+			{"type":"reasoning","encrypted_content":"` + picture + `"},{"type":"function_call","call_id":"1","name":"look","arguments":"{}"},{"type":"function_call_output","call_id":"1","output":"a cat"}]}`,
+			Reading{[]string{"Be brief", "What is this?", "a cat", "look", "{}"}, 4, 1, false}},
+		"plain":      {`{"model":"m","input":"Hello"}`, Reading{[]string{"Hello"}, 1, 0, false}},
+		"long word":  {`{"model":"m","messages":[{"role":"user","content":"` + picture + `"}]}`, Reading{[]string{picture}, 1, 0, false}},
+		"embeddings": {`{"model":"m","input":["a","b"]}`, Reading{[]string{"a", "b"}, 2, 0, false}},
+		"unexpected": {`{"model":"m","messages":7}`, Reading{[]string{`{"messages":7}`}, 1, 0, false}},
+	} {
+		e, err := ParseEnvelope([]byte(c.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := e.Reading()
+		slices.Sort(got.Texts)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %.300v", name, got)
 		}
 	}
 }

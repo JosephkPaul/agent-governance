@@ -92,6 +92,8 @@ export interface Deployment {
   upstream_name: string
   model_id: string
   context_window: number
+  no_tools: boolean
+  no_images: boolean
   price: Price
   price_source: 'configured' | 'reference' | 'none'
   loaded: boolean

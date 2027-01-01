@@ -54,6 +54,28 @@ func TestLearnsModelSpecificCostsAndPersists(t *testing.T) {
 	}
 }
 
+// A count that is far too low would make long conversations look short, and
+// the model server would cut them.
+func TestIgnoresImpossibleCounts(t *testing.T) {
+	e := NewEstimator()
+	c := Count(strings.Repeat("The tide rises twice a day. ", 100))
+	before := e.Estimate("m", c, 1)
+	for range 50 {
+		e.Learn("m", c, 1, 30)
+		e.Learn("m", c, 1, 100_000)
+	}
+	if got := e.Estimate("m", c, 1); got != before {
+		t.Errorf("got %d tokens, want %d as before", got, before)
+	}
+}
+
+func TestPicturesCount(t *testing.T) {
+	e := NewEstimator()
+	if got := e.Estimate("m", Count("What is this?").Add(Pictures(2)), 1); got < 1000 || got > 3000 {
+		t.Errorf("got %d tokens", got)
+	}
+}
+
 func BenchmarkCount(b *testing.B) {
 	s := strings.Repeat("func main() { fmt.Println(\"hello, 世界\") }\n", 2000)
 	b.SetBytes(int64(len(s)))
