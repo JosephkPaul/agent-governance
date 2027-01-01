@@ -47,7 +47,7 @@ Only models with an open source or permissive licence are allowed unless you dec
 
 ### Changes the model without losing the thread
 
-When a server fails, a model gets stuck, or the conversation outgrows its window, another model takes over in the middle of the task. It receives the goal, the limits, open steps, changed files, test results, and exact names. A check compares this with the original conversation first, and nothing moves if something important is missing.
+When a server fails, a model gets stuck, or the conversation outgrows its window, another model takes over in the middle of the task. It receives the goal, the limits, the findings so far, open steps, changed files, test results, and exact names. A check compares this with the original conversation first, and nothing moves if something important is missing.
 
 In our test with a 4 billion parameter model and a conversation longer than its window, the model still knew 7 of 7 facts through the platform, and 0 of 7 when it was asked directly.
 

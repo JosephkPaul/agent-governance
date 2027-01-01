@@ -122,15 +122,15 @@ func (c *call) forward(ctx context.Context, env *llm.Envelope, header http.Heade
 		}
 		c.target = p.target
 		env.Model = p.target.UpstreamName
-		_, output := c.room(p.target, asked)
+		answer := c.room(p.target, asked).answer
 		if n.kind == catalog.Embedding {
-			output = 0
+			answer = 0
 		}
 		size, known := c.size(p.target), int64(0)
 		if !c.fresh() {
 			known = size * 3 / 4
 		}
-		limit, err := c.holdBudget(ctx, size, known, output)
+		limit, err := c.holdBudget(ctx, size, known, answer)
 		if err != nil {
 			return err
 		}
@@ -173,8 +173,7 @@ func (c *call) pick(ctx context.Context, excluded map[string]bool, n need, asked
 		return nil, err
 	}
 	fits := func(d *control.Deployment) bool {
-		window, output := c.room(d, asked)
-		return n.kind != catalog.Chat || c.size(d)+output <= window
+		return n.kind != catalog.Chat || c.size(d) <= c.room(d, asked).prompt
 	}
 	s, size := c.session, c.Estimator.Estimate(c.session.ModelID, c.sent, c.messages)
 	if d := options[s.DeploymentID]; d != nil && (c.bound || fits(d) || !d.CutsPrompts()) {

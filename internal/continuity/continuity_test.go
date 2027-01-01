@@ -87,6 +87,44 @@ func TestExtract(t *testing.T) {
 	}
 }
 
+// What one model has understood must not be found out again by the next.
+func TestFindingsAreCarriedOver(t *testing.T) {
+	m := []llm.Message{text(llm.User, "Repair the invoices.")}
+	for _, said := range []string{
+		"Let me look at the code.\n```go\n// the error is not here\n```\nThe cause is in round_total: it uses ROUND_UP.",
+		"Case 1 fails with 1.11.", "Case 2 fails with 2.11.", "I decided to use ROUND_HALF_EVEN.",
+	} {
+		m = append(m, text(llm.Assistant, said), text(llm.User, "Go on."))
+	}
+	want := []string{"The cause is in round_total: it uses ROUND_UP.", "Case 2 fails with 2.11."}
+	if s := Extract(m); !slices.Equal(s.Findings, want) || s.Notes != "I decided to use ROUND_HALF_EVEN." {
+		t.Errorf("got %q and the notes %q", s.Findings, s.Notes)
+	}
+	if state := Capsule(m); !strings.Contains(state, "- "+want[0]) {
+		t.Errorf("got %s", state)
+	}
+
+	for i := range 30 {
+		m = append(m, text(llm.Assistant, fmt.Sprintf("Part %c is broken because of %s.", 'A'+i, strings.Repeat("rust and ", 20))))
+	}
+	s := Extract(append(m, text(llm.Assistant, "Done.")))
+	if all := strings.Join(s.Findings, ""); len(all) > maxNotes || !strings.Contains(all, "Part "+string(rune('A'+29))) {
+		t.Errorf("the newest findings stay, got %d characters: %q", len(all), s.Findings)
+	}
+}
+
+func TestNamesFromListingsStandApart(t *testing.T) {
+	var listing strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&listing, "stock/part%d.go: ok\n", i)
+	}
+	m := []llm.Message{text(llm.User, "Clean up."), call("1", "bash", map[string]any{"command": "cat billing/totals.go"}), result("1", "x"), call("2", "bash", map[string]any{"command": "ls"}), result("2", listing.String())}
+	names, others, _ := strings.Cut(Capsule(m), "## Other names")
+	if !strings.Contains(names, "billing/totals.go") || strings.Contains(names, "stock/") || strings.Count(others, "stock/") != maxBackground {
+		t.Errorf("got %s and %s", names, others)
+	}
+}
+
 func TestProblemsResolveAndChecksGoStale(t *testing.T) {
 	m := conversation(0)
 	m = append(m, call("t2", "bash", map[string]any{"command": "go test ./billing"}), result("t2", "ok billing 0.1s\nexit code: 0"),
@@ -110,7 +148,7 @@ func TestPrepareKeepsAllContextThatFits(t *testing.T) {
 		"small window":           {4500, false, Compact},
 		"stronger model rescues": {full * 3, true, Compact},
 	} {
-		view, report, err := Prepare(m, Target{Window: tc.window, Output: 500, Size: size}, 10, tc.fresh)
+		view, report, err := Prepare(m, Target{Room: tc.window - 500, Size: size}, 10, tc.fresh)
 		if err != nil {
 			t.Errorf("%s: %v (%+v)", name, err, report)
 			continue
@@ -136,14 +174,14 @@ func TestPrepareKeepsAllContextThatFits(t *testing.T) {
 			t.Errorf("%s: roles start with %s, %s", name, out[0].Role, out[1].Role)
 		}
 	}
-	if _, _, err := Prepare(m, Target{Window: 900, Output: 500, Size: size}, 10, false); !errors.Is(err, ErrNoFit) {
+	if _, _, err := Prepare(m, Target{Room: 400, Size: size}, 10, false); !errors.Is(err, ErrNoFit) {
 		t.Errorf("a window that is too small must be refused, got %v", err)
 	}
 }
 
 func TestViewKeepsThePromptPrefixStable(t *testing.T) {
 	m := conversation(30)
-	view, _, err := Prepare(m, Target{Window: 4500, Output: 500, Size: size}, 10, false)
+	view, _, err := Prepare(m, Target{Room: 4_000, Size: size}, 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,12 +204,12 @@ func TestViewKeepsThePromptPrefixStable(t *testing.T) {
 func TestCheckFindsLostContext(t *testing.T) {
 	m := conversation(5)
 	lossy := []llm.Message{m[0], text(llm.User, "Fix the bug in the billing code."), m[len(m)-1]}
-	r := factsOf(m, maxRequest).check(lossy, Compact, Target{Window: 100_000, Size: size}, 100_000)
+	r := factsOf(m, maxRequest).check(lossy, Compact, Target{Room: 100_000, Size: size}, 100_000)
 	if r.OK() || r.Coverage > 0.8 || !slices.ContainsFunc(r.Missing, func(s string) bool { return strings.Contains(s, "Never change the public API") }) {
 		t.Errorf("a lossy summary must be refused, got %+v", r)
 	}
 	orphan := []llm.Message{m[0], m[1], result("gone", "x")}
-	if r := factsOf(m[:2], maxRequest).check(orphan, Compact, Target{Window: 100_000, Size: size}, 100_000); r.OK() {
+	if r := factsOf(m[:2], maxRequest).check(orphan, Compact, Target{Room: 100_000, Size: size}, 100_000); r.OK() {
 		t.Error("a tool result without its call must be refused")
 	}
 }
@@ -189,13 +227,13 @@ func TestLongMessagesAreShortenedAsALastResort(t *testing.T) {
 	}
 	m = append(m, text(llm.Assistant, "I have read them."), text(llm.User, "So, what is wrong?"))
 
-	target := Target{Window: 4096, Output: 500, Size: size}
+	target := Target{Room: 3_596, Size: size}
 	if _, _, err := Prepare(m, target, 10, false); !errors.Is(err, ErrNoFit) {
 		t.Fatalf("messages of the user must stay complete as long as there is another way, got %v", err)
 	}
 	target.Squeeze = true
 	view, report, err := Prepare(m, target, 10, false)
-	if err != nil || view.Mode != Trimmed || report.Mode != Trimmed || report.Tokens > target.Window-target.Output {
+	if err != nil || view.Mode != Trimmed || report.Mode != Trimmed || report.Tokens > target.Room {
 		t.Fatalf("got %+v, %+v, %v", view, report, err)
 	}
 	out, ok := view.Apply(m)
@@ -212,7 +250,7 @@ func TestLongMessagesAreShortenedAsALastResort(t *testing.T) {
 		t.Errorf("the last message is %q", got)
 	}
 
-	if view, _, err := Prepare(m, Target{Window: 50_000, Output: 500, Size: size, Squeeze: true}, 10, false); err != nil || view.Mode != Full {
+	if view, _, err := Prepare(m, Target{Room: 49_500, Size: size, Squeeze: true}, 10, false); err != nil || view.Mode != Full {
 		t.Errorf("nothing must be cut when there is room, got %+v, %v", view, err)
 	}
 	if _, _, err := Prepare(append(m, text(llm.User, strings.Repeat("What about this? ", 2000))), target, 10, false); !errors.Is(err, ErrNoFit) {
@@ -230,7 +268,7 @@ func TestListingsDoNotPreventAHandOver(t *testing.T) {
 		id := fmt.Sprintf("list_%d", step)
 		m = append(m, call(id, "bash", map[string]any{"command": fmt.Sprintf("ls vendor/package-%d", step)}), result(id, listing.String()))
 	}
-	view, report, err := Prepare(m, Target{Window: 16_000, Output: 1000, Size: size}, 10, false)
+	view, report, err := Prepare(m, Target{Room: 15_000, Size: size}, 10, false)
 	if err != nil || view.Mode != Compact {
 		t.Errorf("got %s, %+v, %v", view.Mode, report, err)
 	}
@@ -345,7 +383,7 @@ func TestSound(t *testing.T) {
 func BenchmarkPrepareCompact(b *testing.B) {
 	m := conversation(200)
 	for b.Loop() {
-		if _, _, err := Prepare(m, Target{Window: 8000, Output: 500, Size: size}, 10, false); err != nil {
+		if _, _, err := Prepare(m, Target{Room: 7_500, Size: size}, 10, false); err != nil {
 			b.Fatal(err)
 		}
 	}

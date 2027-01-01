@@ -27,6 +27,7 @@ type State struct {
 	Files       []File    `json:"files"`       // files the agent touched
 	Checks      []Check   `json:"checks"`      // the last run of each test, build, or lint command
 	Problems    []Problem `json:"problems"`    // failures, with how often they occurred
+	Findings    []string  `json:"findings"`    // sentences of the agent about causes, results, and decisions
 	Notes       string    `json:"notes"`       // last statement of the model that worked on the task
 	Steps       int       `json:"steps"`       // model turns so far
 	Tools       []string  `json:"tools_used"`  // tools called so far
@@ -70,10 +71,11 @@ type Problem struct {
 }
 
 const (
-	maxRequest    = 4_000 // characters; the first request keeps three times as many
-	maxRequests   = 40
-	maxConstraint = 400
-	maxItems      = 40
+	maxRequest  = 4_000 // characters; the first request keeps three times as many
+	maxRequests = 40
+	maxSentence = 400
+	maxNotes    = 2_000 // characters, for the notes and again for the findings
+	maxItems    = 40
 )
 
 // Extract computes the state of a conversation.
@@ -81,7 +83,8 @@ func Extract(messages []llm.Message) State { return extract(messages, maxRequest
 
 // extract keeps the given number of characters of each message from the user.
 func extract(messages []llm.Message, keep int) State {
-	s := State{Requests: []string{}, Constraints: []string{}, Plan: []Step{}, Files: []File{}, Checks: []Check{}, Problems: []Problem{}, Tools: []string{}}
+	s := State{Requests: []string{}, Constraints: []string{}, Plan: []Step{}, Files: []File{}, Checks: []Check{}, Problems: []Problem{}, Findings: []string{}, Tools: []string{}}
+	notes := min(maxNotes, 4*keep)
 	calls := make(map[string]llm.FunctionCall)
 	var failures []*trouble
 	for _, m := range messages {
@@ -92,7 +95,8 @@ func extract(messages []llm.Message, keep int) State {
 		case llm.Assistant:
 			s.Steps++
 			if strings.TrimSpace(text) != "" {
-				s.Notes = clip(text, 2_000)
+				s.Notes = clip(text, notes)
+				s.addFindings(text)
 				if plan := checkboxes(text); len(plan) > 0 {
 					s.Plan = plan
 				}
@@ -110,6 +114,14 @@ func extract(messages []llm.Message, keep int) State {
 	}
 	if len(s.Problems) > maxItems {
 		s.Problems = s.Problems[len(s.Problems)-maxItems:]
+	}
+	// The notes repeat the last of them, and the newest matter most.
+	s.Findings = slices.DeleteFunc(s.Findings, func(f string) bool { return strings.Contains(s.Notes, f) })
+	for i := len(s.Findings) - 1; i >= 0; i-- {
+		if notes -= len(s.Findings[i]); notes < 0 {
+			s.Findings = s.Findings[i+1:]
+			break
+		}
 	}
 	return s
 }
@@ -143,14 +155,39 @@ var (
 
 // constraints returns the sentences of a user message that restrict the work.
 func constraints(text string) []string {
+	return slices.DeleteFunc(sentences(text), func(s string) bool { return !constraintRE.MatchString(s) })
+}
+
+// sentences returns the sentences of a text that are not too long to quote.
+func sentences(text string) []string {
 	var out []string
 	for _, sentence := range sentenceRE.FindAllString(text, -1) {
 		sentence = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(sentence), "-*#> "))
-		if n := len(sentence); n >= 8 && n <= maxConstraint && constraintRE.MatchString(sentence) {
+		if n := len(sentence); n >= 8 && n <= maxSentence {
 			out = append(out, sentence)
 		}
 	}
 	return out
+}
+
+var (
+	codeRE    = regexp.MustCompile("(?s)```.*?(?:```|$)")
+	findingRE = regexp.MustCompile(`(?i)\b(?:cause[sd]?|because|due to|reason|turns out|found|discovered|confirmed|culprit|(?:bug|problem|issue|error|fix|solution) (?:is|was|lies|comes)|fail(?:s|ed|ing)?|broken|breaks|wrong|missing|fixed|solved|works|pass(?:es|ed)?|decided|chose|instead|expects?|requires?|must)\b`)
+)
+
+// addFindings keeps what the agent has understood so far. A model that takes
+// over would have to find it out again.
+func (s *State) addFindings(text string) {
+	for _, sentence := range sentences(codeRE.ReplaceAllString(text, "\n")) {
+		if findingRE.MatchString(sentence) {
+			key := normalise(sentence)
+			s.Findings = slices.DeleteFunc(s.Findings, func(f string) bool { return normalise(f) == key })
+			s.Findings = append(s.Findings, sentence)
+		}
+	}
+	if len(s.Findings) > maxItems {
+		s.Findings = s.Findings[len(s.Findings)-maxItems:]
+	}
 }
 
 var checkboxRE = regexp.MustCompile(`(?m)^\s*(?:[-*]|\d+[.)])\s+\[([ xX~-])\]\s+(.+)$`)

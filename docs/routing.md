@@ -99,14 +99,14 @@ A move costs the prompt cache and always carries some risk, so a session stays w
 A new model gets the whole conversation if it fits comfortably. If not, the platform shortens it, with as little as possible in this order:
 
 1. **Masked.** Old tool output is replaced by a pointer that names what it mentioned. All messages stay.
-2. **Compact.** The older part becomes a *task state*: the original request and all later user messages word for word, the constraints, the open steps of the plan, files read and changed, the last result of every test and build command, failures that are still open, and the exact spelling of names, paths, ticket numbers, and amounts. The last steps stay as they are.
+2. **Compact.** The older part becomes a *task state*: the original request and all later user messages word for word, the constraints, what the agent has found out and decided, the open steps of the plan, files read and changed, the last result of every test and build command, failures that are still open, and the exact spelling of names, paths, ticket numbers, and amounts. The last steps stay as they are.
 3. **Trimmed.** The same, but older long messages of the user keep only their beginning and end. This is for texts that somebody has pasted, it happens only when the agent would get an error otherwise, and the model is told where something is missing.
 
 No model writes this summary. Fixed rules collect it, for two reasons. Studies find that constraints a user stated once are the first thing a written summary loses, and a rule gives the same text every time, so that the prompt cache of the new model stays warm.
 
 Before the hand-over, a separate check compares what the new model will see with the original conversation. If the goal, a constraint, an open step, or more than 5 % of the names in use would be missing, the hand-over does not happen, and the next option is tried.
 
-Ollama cuts the beginning off a prompt that is too long and does not say so. The platform can only estimate the size of a prompt, so it leaves a fifth of the window free for models on Ollama.
+Ollama cuts the beginning off a prompt that is too long and does not say so. The platform can only estimate the size of a prompt, so it always leaves at least a fifth of the window free for models on Ollama.
 
 A model that takes over from one that got stuck receives the task state with only the last two steps. Otherwise it tends to copy the failed attempts.
 

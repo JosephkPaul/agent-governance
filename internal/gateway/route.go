@@ -191,22 +191,26 @@ func countTools(list []llm.Tool) tokens.Counts {
 	return c
 }
 
-// room returns the context window of a deployment and the part of it to keep
-// free for the answer.
-func (c *call) room(d *control.Deployment, limit int64) (window, output int64) {
-	window = cmp.Or(d.ContextWindow, defaultWindow)
-	switch {
-	case c.tight[d.ID]:
-		window = window * 6 / 10
-	case d.CutsPrompts():
+// room says how many tokens of a context window are for the prompt, and how
+// many for the answer.
+type room struct{ window, prompt, answer int64 }
+
+// room divides the context window of a deployment for an answer that the client
+// has limited, or not.
+func (c *call) room(d *control.Deployment, limit int64) room {
+	r := room{window: cmp.Or(d.ContextWindow, defaultWindow), answer: limit}
+	if c.tight[d.ID] {
+		r.window = r.window * 6 / 10
+	}
+	if limit <= 0 || limit > r.window/2 {
+		r.answer = min(cmp.Or(d.Model.Card.V.MaxOutput, defaultOutput), r.window/4)
+	}
+	r.prompt = r.window - r.answer
+	if d.CutsPrompts() {
 		// Text with many numbers can need a quarter more tokens than estimated.
-		window = window * 8 / 10
+		r.prompt = min(r.prompt, r.window*8/10)
 	}
-	output = limit
-	if output <= 0 || output > window/2 {
-		output = min(cmp.Or(d.Model.Card.V.MaxOutput, defaultOutput), window/4)
-	}
-	return window, output
+	return r
 }
 
 // plan decides which deployment answers. A running session stays with its model
@@ -226,8 +230,8 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 	sizes := sizer{c.Estimator, countTools(req.Tools)}
 	current := options[s.DeploymentID]
 	size := sizes.of(s.ModelID)(viewed)
-	_, output := c.room(cmp.Or(current, first(options)), req.OutputLimit())
-	query := c.query(expected(size, output, len(req.Tools) > 0))
+	answer := c.room(cmp.Or(current, first(options)), req.OutputLimit()).answer
+	query := c.query(expected(size, answer, len(req.Tools) > 0))
 	move := c.reasonToMove(req, options, current, size, len(excluded) > 0, &query)
 	var stay *plan
 	if current != nil {
@@ -264,21 +268,21 @@ func (c *call) plan(ctx context.Context, req *llm.Request, excluded map[string]b
 					p.reason = router.ReasonRequested
 				}
 			}
-			window, output := c.room(d, req.OutputLimit())
+			room := c.room(d, req.OutputLimit()).prompt
 			measure, same := sizes.of(d.ModelID), d.ModelID == s.ModelID
 			if same {
 				p.since = st.Since
 			}
 			switch {
-			case (same || st.Stuck != "") && !move.fresh && measure(viewed)+output <= window:
+			case (same || st.Stuck != "") && !move.fresh && measure(viewed) <= room:
 				// The same model on another server, or one that stands in for the
 				// model that took over. What was hidden from that one stays hidden.
 				p.view = st.View
 				return p
-			case s.DeploymentID == "" && measure(req.Messages)+output <= window:
+			case s.DeploymentID == "" && measure(req.Messages) <= room:
 				return p
 			}
-			target := continuity.Target{Window: window, Output: output, Size: measure, Squeeze: squeeze}
+			target := continuity.Target{Room: room, Size: measure, Squeeze: squeeze}
 			if view, report, err := continuity.Prepare(req.Messages, target, c.Config.Tokens.KeepRecent, move.fresh); err == nil {
 				p.view, p.report = view, &report
 				return p
@@ -317,17 +321,17 @@ func roomiest(options map[string]*control.Deployment) []*control.Deployment {
 // roomy is false when a larger context window would be better.
 func (c *call) stay(req *llm.Request, current *control.Deployment, size int64, sizes sizer) (p *plan, roomy bool) {
 	st := &c.session.State.V
-	window, output := c.room(current, req.OutputLimit())
+	room := c.room(current, req.OutputLimit())
 	p = &plan{target: current, view: st.View, since: st.Since}
-	if size+output <= window && size <= window*int64(c.Config.Tokens.CompactAt)/100 {
+	if size <= min(room.prompt, room.window*int64(c.Config.Tokens.CompactAt)/100) {
 		return p, true
 	}
-	target := continuity.Target{Window: window, Output: output, Size: sizes.of(current.ModelID)}
+	target := continuity.Target{Room: room.prompt, Size: sizes.of(current.ModelID)}
 	if view, report, err := continuity.Prepare(req.Messages, target, c.Config.Tokens.KeepRecent, false); err == nil {
 		p.view, p.report, p.reason = view, &report, router.ReasonOverflow
 		return p, true
 	}
-	if size+output > window {
+	if size > room.prompt {
 		return nil, false
 	}
 	return p, false

@@ -299,7 +299,7 @@ func (c *call) compose(req *llm.Request, p *plan) *llm.Request {
 // reserve holds the expected cost on the budgets and lowers the output limit
 // when little is left.
 func (c *call) reserve(ctx context.Context, out *llm.Request) error {
-	_, output := c.room(c.target, out.OutputLimit())
+	answer := c.room(c.target, out.OutputLimit()).answer
 	known := tokens.Counts{}
 	if !c.fresh() {
 		last := len(out.Messages) - 1
@@ -308,7 +308,7 @@ func (c *call) reserve(ctx context.Context, out *llm.Request) error {
 		}
 		known = countMessages(out.Messages[:last+1])
 	}
-	limit, err := c.holdBudget(ctx, c.size(c.target), c.Estimator.Estimate(c.target.ModelID, known, 0), output)
+	limit, err := c.holdBudget(ctx, c.size(c.target), c.Estimator.Estimate(c.target.ModelID, known, 0), answer)
 	if err != nil || limit == 0 {
 		return err
 	}

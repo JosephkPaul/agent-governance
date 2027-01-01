@@ -17,7 +17,7 @@ The first version.
 - Gateway for the OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Embeddings formats
 - Catalogue of open models with licence classes, benchmarks, and prices that updates itself
 - Routing per kind of task that learns from reported results, with failover, trials of new models, and escalation when a model is stuck
-- Hand-over between models that keeps goals, limits, open steps, and exact names, and is checked before it is used
+- Hand-over between models that keeps goals, limits, findings, open steps, and exact names, and is checked before it is used
 - Shortening of long conversations and tool results, stable prompts for the cache, and budgets per organisation, team, agent, and session
 
 ### Tools

@@ -148,28 +148,32 @@ func Capsule(messages []llm.Message) string {
 const (
 	coverageGoal   = 0.95
 	maxIdentifiers = 300
-	maxBackground  = 60 // of them, how many only tools mentioned
+	maxBackground  = 20 // names that only tools or pasted texts mentioned
 )
 
 func capsuleFor(messages []llm.Message, keep int) string {
 	text := render(extract(messages, keep))
 	// Add the identifiers that the state does not mention yet, most important
-	// first.
-	var add []string
-	seen := 0
+	// first. Those that only a listing or a log contained stand apart. Small
+	// models take one of them for the subject of the task otherwise.
+	var used, seen []string
 	for _, id := range identifiersIn(messages, keep) {
-		if len(add) == maxIdentifiers || seen == maxBackground {
+		if len(seen) == maxBackground {
 			break
 		}
-		if strings.Contains(text, id.text) {
-			continue
-		}
-		if add = append(add, id.text); !id.used() {
-			seen++
+		switch {
+		case strings.Contains(text, id.text):
+		case !id.used():
+			seen = append(seen, id.text)
+		case len(used) < maxIdentifiers:
+			used = append(used, id.text)
 		}
 	}
-	if len(add) > 0 {
-		text += "\n## Names and values used so far (exact spelling)\n" + strings.Join(add, "\n") + "\n"
+	if len(used) > 0 {
+		text += "\n## Names and values used so far (exact spelling)\n" + strings.Join(used, "\n") + "\n"
+	}
+	if len(seen) > 0 {
+		text += "\n## Other names that appeared in long outputs\n" + strings.Join(seen, "\n") + "\n"
 	}
 	if strings.Contains(text, shortened) {
 		text += "\nWhere it says" + strings.ReplaceAll(shortened, "\n", " ") + "a long text was cut. If you need the rest, ask for it.\n"
@@ -244,6 +248,11 @@ func render(s State) string {
 			fmt.Fprintf(&b, "- %s: %s (%d times, %s)\n", p.Tool, p.Line, p.Count, state)
 		}
 	}
+	if section("Findings of the previous model (unverified)", len(s.Findings)) {
+		for _, f := range s.Findings {
+			b.WriteString("- " + f + "\n")
+		}
+	}
 	if section("Notes of the previous model (unverified)", len(s.Notes)) {
 		b.WriteString(s.Notes + "\n")
 	}
@@ -252,9 +261,8 @@ func render(s State) string {
 
 // Target describes the model that receives a conversation.
 type Target struct {
-	Window int64 // context window in tokens
-	Output int64 // tokens to keep free for the answer
-	Size   func([]llm.Message) int64
+	Room int64 // tokens that the conversation can have
+	Size func([]llm.Message) int64
 	// Squeeze shortens long messages of the user rather than to give up.
 	Squeeze bool
 }
@@ -268,7 +276,7 @@ const comfortable = 0.7
 // helps a stronger model that takes over from one that got stuck: it should
 // not copy the failed attempts. Recent is the number of steps to keep.
 func Prepare(messages []llm.Message, target Target, recent int, fresh bool) (View, Report, error) {
-	limit := int64(comfortable * float64(target.Window-target.Output))
+	limit := int64(comfortable * float64(target.Room))
 	if !fresh {
 		if size := target.Size(messages); size <= limit {
 			return View{Mode: Full}, Report{Mode: Full, Coverage: 1, Tokens: size, Fits: true}, nil

@@ -722,27 +722,22 @@ func TestPromptsAreNotCutByTheServer(t *testing.T) {
 	m.respond(func(r llm.Request) (int, string) {
 		return 200, strings.Replace(bashCall, `"prompt_tokens":1000`, fmt.Sprintf(`"prompt_tokens":%d`, min(size(r), 4000)), 1)
 	})
-	named := []string{"X-AgentGov-Session", "tight"}
-	p.chat(200, conversation(0, nil), named...)
-	for steps := 4; steps < 30; steps++ {
-		p.chat(200, conversation(steps, varied), named...)
+	// A single message cannot be shortened, so the client has to hear of it, even
+	// if the message would just fit by the estimate.
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		for words, want := range map[int]int{100: 200, 3800: 400} {
+			ask := fmt.Sprintf(`{"model":"auto","max_tokens":50,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("tide ", words))
+			if resp, body := p.post(path, ask, "X-AgentGov-Session", path); resp.StatusCode != want || want == 400 && !strings.Contains(body, codeContext) {
+				t.Errorf("%s with %d words: got %d, %s", path, words, resp.StatusCode, body)
+			}
+		}
+	}
+	// A conversation is shortened.
+	for steps := range 30 {
+		p.chat(200, strings.Replace(conversation(steps, varied), "{", `{"max_tokens":50,`, 1), "X-AgentGov-Session", "tight")
 		if got := size(*m.last()); got > 4000 {
 			t.Fatalf("after %d steps the server got %d tokens", steps, got)
 		}
-	}
-
-	// The platform cannot shorten this format, so the client has to hear of it.
-	ask := func(words int) (*http.Response, string) {
-		return p.post("/v1/messages", fmt.Sprintf(`{"model":"auto","max_tokens":100,"messages":[{"role":"user","content":%q}]}`, strings.Repeat("tide ", words)), "X-AgentGov-Session", "notes")
-	}
-	m.respond(func(llm.Request) (int, string) {
-		return 200, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}`
-	})
-	if resp, body := ask(100); resp.StatusCode != 200 {
-		t.Errorf("got %d, %s", resp.StatusCode, body)
-	}
-	if resp, body := ask(4000); resp.StatusCode != 400 || !strings.Contains(body, "prompt is too long") {
-		t.Errorf("got %d, %s", resp.StatusCode, body)
 	}
 }
 
