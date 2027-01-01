@@ -2,6 +2,10 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org). Until version 1.0, a minor version may change the configuration or the API.
 
+## Unreleased
+
+- A tool call is no longer logged as an error when its agent has gone away
+
 ## 0.1.0 (2027-01-01)
 
 The first version.

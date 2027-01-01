@@ -206,9 +206,12 @@ func (c *call) use(ctx context.Context, name string, raw jsontext.Value) (*resul
 	return c.forward(ctx, tool, exactly), nil
 }
 
-// broken logs an error whose cause does not concern the agent.
+// broken logs an error whose cause does not concern the agent. That the agent
+// has gone away is none.
 func (c *call) broken(what string, err error) *rpcError {
-	c.Log.Error(what, "agent", c.agent.Slug, "error", err)
+	if !errors.Is(err, context.Canceled) {
+		c.Log.Error(what, "agent", c.agent.Slug, "error", err)
+	}
 	return fail(http.StatusInternalServerError, codeFailed, "The gateway could not process the call, so it was not made.")
 }
 
